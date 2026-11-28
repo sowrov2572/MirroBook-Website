@@ -1478,21 +1478,48 @@ export async function resolveWorkspaceByWhatsAppPhoneId(
         uid = routeDoc.uid.trim();
         whatsappRouteToUid.set(cleanId, uid);
       }
-    } catch {
-      // Fallback below
+    } catch (err: any) {
+      console.error('[metaStore] WhatsApp route lookup failed:', err?.message || 'Firestore lookup error');
     }
   }
 
   if (uid) {
     const ws = await getWorkspaceByUid(uid);
-    // Strict tenant-isolation check: confirm this workspace actually owns this WhatsApp phoneNumberId
     if (ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId) {
       return ws;
     }
+    // A stale route must not prevent recovery through the canonical workspace index.
     whatsappRouteToUid.delete(cleanId);
-    return null;
   }
 
+  if (isFirebaseAdminConfigured()) {
+    try {
+      const store = createFirebaseAdminStore();
+      // Recover if the dedicated route document is missing/stale but the owner's
+      // safe workspace index still contains the connected WhatsApp phone ID.
+      const indexedWorkspaces = await store.listDocs('mirrorbot_workspaces', 500);
+      const match = indexedWorkspaces.find((doc) =>
+        String(doc.whatsappPhoneId || '').trim() === cleanId &&
+        typeof doc.uid === 'string' &&
+        doc.uid.trim()
+      );
+      if (match?.uid) {
+        const recovered = await getWorkspaceByUid(String(match.uid).trim());
+        if (recovered.whatsapp.connected && recovered.whatsapp.phoneNumberId === cleanId) {
+          whatsappRouteToUid.set(cleanId, recovered.uid);
+          await registerChannelRoute('wa', cleanId, recovered.uid);
+          console.info('[metaStore] Recovered WhatsApp route from workspace index:', {
+            phoneNumberId: cleanId,
+          });
+          return recovered;
+        }
+      }
+    } catch (err: any) {
+      console.error('[metaStore] WhatsApp workspace-index recovery failed:', err?.message || 'Firestore lookup error');
+    }
+  }
+
+  // Last-resort warm-instance recovery. This is not relied on for persistence.
   for (const { record: ws } of workspacesByUid.values()) {
     if (ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId) {
       whatsappRouteToUid.set(cleanId, ws.uid);
@@ -1502,7 +1529,6 @@ export async function resolveWorkspaceByWhatsAppPhoneId(
 
   return null;
 }
-
 export async function saveWorkspaceByUid(
   uid: string,
   updater: (curr: MirrorBotWorkspaceRecord) => MirrorBotWorkspaceRecord
