@@ -110,23 +110,127 @@ async function fetchWhatsAppMediaImage(
   }
 }
 
+const MIRRORBOOK_DEFAULT_KNOWLEDGE = `MirrorBook is a creative studio and digital solutions agency. Its slogan is "Reflecting Creativity".
+Official website: https://mirrorbook.site
+Core services:
+1. Graphic Design & Branding: social media posts, promotional creatives, brand identity, typography systems and marketing graphics.
+2. Video Editing: commercial video editing, professional color grading, sound design and polished brand videos.
+3. Reels & Short-form Video: editing for Facebook, Instagram, TikTok and YouTube Shorts, including hooks, captions and pacing.
+4. Web Development: responsive websites, custom web applications and business-focused digital platforms.
+5. AI & Software Solutions: custom AI automation workflows, Adobe plugin panels and productivity tools, including MirrorPOS and MirrorBot.
+6. Digital Marketing & Advertising: campaign strategy, ad creatives, performance video variations and direct-response scripts.
+Monthly service packages shown on the website:
+- Monthly Graphic Design starts at ৳25,000/month and describes approximately 4 custom designs per day (about 120 per month).
+- Monthly Video Editing & Reels starts at ৳25,000/month and describes approximately 2 edited reels per day (about 60 per month).
+- Master Pack combines graphic design and video editing, listed at ৳45,000/month.
+Other offerings include creative plugins/software, video-editing courses and tutorials.
+For custom projects, exact quotations depend on the scope and requirements. Ask the customer what they need, their preferred platform, quantity, deadline and reference materials, then invite them to submit a project inquiry through https://mirrorbook.site/contact.
+Do not invent prices, delivery dates, client names, guarantees, portfolio details, phone numbers or policies that are not explicitly provided. If a detail is unavailable, politely say the team will confirm it.`;
+
+const MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS = [
+  {
+    "title": "About MirrorBook",
+    "category": "general",
+    "content": "MirrorBook is a creative studio and digital solutions agency. Slogan: Reflecting Creativity. Website: https://mirrorbook.site."
+  },
+  {
+    "title": "Graphic Design & Branding",
+    "category": "product",
+    "content": "Social media posts, promotional creatives, brand identity, typography systems and marketing graphics."
+  },
+  {
+    "title": "Video Editing",
+    "category": "product",
+    "content": "Commercial video editing, professional color grading, sound design and polished brand videos."
+  },
+  {
+    "title": "Reels & Short-form Video",
+    "category": "product",
+    "content": "Editing for Facebook, Instagram, TikTok and YouTube Shorts, including hooks, captions and pacing."
+  },
+  {
+    "title": "Web Development",
+    "category": "product",
+    "content": "Responsive websites, custom web applications and business-focused digital platforms."
+  },
+  {
+    "title": "AI & Software Solutions",
+    "category": "product",
+    "content": "Custom AI automation workflows, Adobe plugin panels and productivity tools, including MirrorPOS and MirrorBot."
+  },
+  {
+    "title": "Digital Marketing & Advertising",
+    "category": "product",
+    "content": "Campaign strategy, ad creatives, performance video variations and direct-response scripts."
+  },
+  {
+    "title": "Monthly Graphic Design Package",
+    "category": "offer",
+    "content": "Starts at ৳25,000/month. Website describes approximately 4 custom designs per day, around 120 per month."
+  },
+  {
+    "title": "Monthly Video Editing & Reels Package",
+    "category": "offer",
+    "content": "Starts at ৳25,000/month. Website describes approximately 2 edited reels per day, around 60 per month."
+  },
+  {
+    "title": "Master Pack",
+    "category": "offer",
+    "content": "Graphic Design + Video Editing combined, listed at ৳45,000/month."
+  },
+  {
+    "title": "Project Inquiry",
+    "category": "faq",
+    "content": "For a custom quotation, ask about project scope, platform, quantity, deadline and references. Direct customers to https://mirrorbook.site/contact."
+  }
+];
+
 function buildBusinessContextFromWorkspace(
   workspace: MirrorBotWorkspaceRecord
 ): MirrorBotBusinessContext {
+  const isMirrorBook =
+    /mirrorbook/i.test(workspace.businessName || '') ||
+    /mirrorbook/i.test(workspace.facebookPage.pageName || '') ||
+    (workspace.facebookPage.pageId && workspace.facebookPage.pageId === (process.env.META_PAGE_ID || '').trim());
+
+  const defaultWorkPoints = [
+    'Graphic Design & Branding',
+    'Video Editing and Reels',
+    'Web Development',
+    'AI & Software Solutions',
+    'Digital Marketing and Advertising',
+  ];
   const summary =
     workspace.workPoints.length > 0
       ? workspace.workPoints.map((pt) => `• ${pt}`).join('\n')
-      : 'Products and services provided by the business.';
+      : isMirrorBook
+        ? defaultWorkPoints.map((pt) => `• ${pt}`).join('\n')
+        : 'Products and services provided by the business.';
+
+  const customKnowledgeItems = Array.isArray(workspace.knowledgeItems) ? workspace.knowledgeItems : [];
+  const knowledgeItems = isMirrorBook
+    ? [
+        ...customKnowledgeItems,
+        ...MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS.filter(
+          (item) => !customKnowledgeItems.some((custom) => custom.title.toLowerCase() === item.title.toLowerCase())
+        ),
+      ].slice(0, 30)
+    : customKnowledgeItems;
 
   return {
-    businessName: workspace.businessName || 'MirrorBook Business',
-    businessCategory: workspace.facebookPage.pageCategory || 'Business',
+    businessName: workspace.businessName && workspace.businessName !== 'My Business'
+      ? workspace.businessName
+      : isMirrorBook ? 'MirrorBook' : 'MirrorBook Business',
+    businessCategory: workspace.facebookPage.pageCategory || (isMirrorBook ? 'Creative Studio & Digital Solutions' : 'Business'),
     whatYouWorkWith: summary,
     openingHours: '',
     deliveryInfo: '',
-    codAvailable: true,
+    codAvailable: false,
     supportPhone: workspace.whatsapp.displayPhone || '',
     botName: workspace.botName || 'Mirror Bot',
+    knowledgeText: [workspace.knowledgeText, isMirrorBook ? MIRRORBOOK_DEFAULT_KNOWLEDGE : ''].filter(Boolean).join('\n\n'),
+    knowledgeItems,
+    autoLearnKnowledge: workspace.autoLearnKnowledge !== false,
     connectedChannels: {
       facebookPage: workspace.facebookPage.connected ? workspace.facebookPage.pageName : undefined,
       messengerConnected: workspace.messenger.connected,
