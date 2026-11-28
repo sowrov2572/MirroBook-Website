@@ -42,13 +42,13 @@ let cachedAdminApp: App | null = null;
 let cachedAdminDb: Firestore | null = null;
 
 function parseServiceAccountCandidate(candidate: string): Record<string, any> | null {
-  const normalized = candidate.replace(/^\\uFEFF/, '').trim();
+  const normalized = candidate.replace(/^\uFEFF/, '').trim();
   if (!normalized) return null;
   try {
     const parsed = JSON.parse(normalized);
     if (parsed && typeof parsed === 'object' && parsed.private_key && parsed.client_email) {
       if (typeof parsed.private_key === 'string') {
-        parsed.private_key = parsed.private_key.replace(/\\\\n/g, '\n');
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
       }
       return parsed;
     }
@@ -62,7 +62,7 @@ function resolveServiceAccount(): Record<string, any> | null {
   const rawKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
   if (rawKey) {
     const candidates: string[] = [rawKey];
-    let current = rawKey.replace(/^["']|["']$/g, '').replace(/\\s+/g, '');
+    let current = rawKey.replace(/^["']|["']$/g, '').replace(/\s+/g, '');
     // Support JSON pasted directly, Base64 JSON, and Base64 values that were
     // accidentally encoded more than once by an environment-variable workflow.
     for (let depth = 0; depth < 3; depth += 1) {
@@ -73,7 +73,7 @@ function resolveServiceAccount(): Record<string, any> | null {
         candidates.push(decoded);
         const parsed = parseServiceAccountCandidate(decoded);
         if (parsed) return parsed;
-        current = decoded.trim().replace(/^["']|["']$/g, '').replace(/\\s+/g, '');
+        current = decoded.trim().replace(/^["']|["']$/g, '').replace(/\s+/g, '');
       } catch {
         break;
       }
@@ -87,7 +87,7 @@ function resolveServiceAccount(): Record<string, any> | null {
 
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || firebaseClientConfig.projectId;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\\\n/g, '\n').trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n').trim();
 
   if (projectId && clientEmail && privateKey) {
     return {
@@ -99,7 +99,6 @@ function resolveServiceAccount(): Record<string, any> | null {
 
   return null;
 }
-
 export function isFirebaseAdminConfigured(): boolean {
   return resolveServiceAccount() !== null;
 }
