@@ -325,8 +325,27 @@ async function sendWhatsAppReply(
         text: { body: text },
       }),
     });
-    return response.ok;
-  } catch {
+    const responseBody: any = await response.json().catch(() => null);
+    if (!response.ok) {
+      console.error('[mirrorbot-whatsapp] Meta send API rejected reply:', {
+        phoneNumberId,
+        httpStatus: response.status,
+        errorCode: responseBody?.error?.code,
+        errorSubcode: responseBody?.error?.error_subcode,
+        errorType: responseBody?.error?.type,
+        errorMessage: typeof responseBody?.error?.message === 'string'
+          ? responseBody.error.message.slice(0, 240)
+          : 'Unknown Graph API error',
+        fbtraceId: responseBody?.error?.fbtrace_id,
+      });
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    console.error('[mirrorbot-whatsapp] Network error sending reply:', {
+      phoneNumberId,
+      message: String(err?.message || 'Unknown network error').slice(0, 200),
+    });
     return false;
   }
 }
@@ -585,7 +604,14 @@ export async function processMetaWebhookPost(params: {
           });
           continue;
         }
-        if (workspace && (!workspace.autoReplyEnabled || !workspace.whatsapp.connected)) continue;
+        if (workspace && (!workspace.autoReplyEnabled || !workspace.whatsapp.connected)) {
+          console.warn('[mirrorbot-whatsapp] Tenant auto-reply is disabled or WhatsApp is disconnected:', {
+            phoneNumberId: incomingPhoneId,
+            autoReplyEnabled: workspace.autoReplyEnabled,
+            whatsappConnected: workspace.whatsapp.connected,
+          });
+          continue;
+        }
 
         const waToken = workspace?.whatsapp.accessToken ||
           (isConfiguredMirrorBookNumber ? fallbackWaToken : '');
@@ -651,6 +677,14 @@ export async function processMetaWebhookPost(params: {
             },
             params.clientIp
           );
+          if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+            console.error('[mirrorbot-whatsapp] AI reply generation failed:', {
+              phoneNumberId: incomingPhoneId,
+              status: aiResult.status,
+              error: String(aiResult.data?.error || aiResult.data?.message || 'No reply returned').slice(0, 240),
+            });
+            continue;
+          }
           if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
             let delivered = false;
             for (const replyText of aiResult.data.replies) {
