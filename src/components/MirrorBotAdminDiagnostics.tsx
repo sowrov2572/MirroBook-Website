@@ -1,8 +1,10 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Loader2,
   Play,
   RefreshCw,
@@ -74,14 +76,33 @@ interface DiagnosticsPayload {
   diagnosticEvents: DiagnosticEvent[];
 }
 
-export const MirrorBotAdminDiagnostics: React.FC = () => {
+interface MirrorBotAdminDiagnosticsProps {
+  defaultExpanded?: boolean;
+  callbackUrl?: string;
+  webhookUrl?: string;
+  metaOAuthConfigured?: boolean | null;
+}
+
+export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps> = ({
+  defaultExpanded = false,
+  callbackUrl,
+  webhookUrl,
+  metaOAuthConfigured,
+}) => {
   const { t } = useLanguage();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [loading, setLoading] = useState(false);
   const [resubscribing, setResubscribing] = useState(false);
   const [testingPipeline, setTestingPipeline] = useState(false);
   const [data, setData] = useState<DiagnosticsPayload | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleCopy = (val: string, key: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1800);
+  };
 
   const runDiagnostics = useCallback(async (checkGemini = true) => {
     const idToken = await auth.currentUser?.getIdToken().catch(() => null);
@@ -107,6 +128,12 @@ export const MirrorBotAdminDiagnostics: React.FC = () => {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (defaultExpanded && !data && !loading) {
+      void runDiagnostics(false);
+    }
+  }, [defaultExpanded, data, loading, runDiagnostics]);
 
   const handleToggleOpen = () => {
     const next = !expanded;
@@ -276,6 +303,51 @@ export const MirrorBotAdminDiagnostics: React.FC = () => {
               <span>{t('Test Bangla AI Pipeline', 'বাংলা AI পাইপলাইন টেস্ট')}</span>
             </button>
           </div>
+
+          {(callbackUrl || webhookUrl) && (
+            <div className="rounded-lg border border-white/[0.08] bg-[#0B0D0C] divide-y divide-white/[0.06] text-xs">
+              {typeof metaOAuthConfigured === 'boolean' && (
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11px] text-[#9AA49C]">
+                  <span>Meta OAuth App Config</span>
+                  <span className={metaOAuthConfigured ? 'text-[#4ADE80] font-semibold' : 'text-amber-300 font-semibold'}>
+                    {metaOAuthConfigured ? 'Configured' : 'Missing Env Vars'}
+                  </span>
+                </div>
+              )}
+              {callbackUrl && (
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-[10px] text-[#7E8880]">Valid OAuth Redirect URI</span>
+                    <span className="font-mono text-[11px] text-[#E4EAE5] break-all">{callbackUrl}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(callbackUrl, 'callback')}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#B7F34A] hover:underline shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'callback' ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedKey === 'callback' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+              {webhookUrl && (
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-[10px] text-[#7E8880]">Webhook Callback URL</span>
+                    <span className="font-mono text-[11px] text-[#E4EAE5] break-all">{webhookUrl}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(webhookUrl, 'webhook')}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#B7F34A] hover:underline shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'webhook' ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedKey === 'webhook' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {notice && (
             <div

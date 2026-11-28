@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
-  FlaskConical,
   Loader2,
   RotateCcw,
   Send,
@@ -31,6 +30,7 @@ interface MirrorBotAiPreviewProps {
   knowledgeItems: MirrorBotKnowledgeItem[];
   websiteUrl: string;
   websiteKnowledgeText: string;
+  embedded?: boolean;
 }
 
 export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
@@ -41,6 +41,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
   knowledgeItems,
   websiteUrl,
   websiteKnowledgeText,
+  embedded = false,
 }) => {
   const { isBn, t } = useLanguage();
   const [turns, setTurns] = useState<PreviewTurn[]>([]);
@@ -50,27 +51,28 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const displayBotName = businessIdentity.botName.trim() || 'AI Assistant';
-  const displayBusinessName = businessIdentity.businessName.trim() || t('Your Business', 'আপনার ব্যবসা');
+  const displayBusinessName =
+    businessIdentity.businessName.trim() || t('Your Business', 'আপনার ব্যবসা');
 
   const personalityLabelMap: Record<MirrorBotAiPersonality['personality'], string> = {
-    friendly_helpful: t('Friendly & Helpful', 'বন্ধুত্বপূর্ণ'),
+    friendly_helpful: t('Friendly', 'বন্ধুত্বপূর্ণ'),
     professional: t('Professional', 'পেশাদার'),
     sales_expert: t('Sales Expert', 'সেলস এক্সপার্ট'),
     casual_conversational: t('Casual', 'সহজ কথোপকথন'),
-    customer_support: t('Customer Support', 'কাস্টমার সাপোর্ট'),
+    customer_support: t('Support', 'সাপোর্ট'),
     custom: t('Custom', 'কাস্টম'),
   };
 
   const quickPrompts = isBn
     ? [
-        'হ্যালো! আপনি কে এবং আপনার ব্যবসা কী নিয়ে কাজ করে?',
-        'আপনাদের সার্ভিস বা প্রোডাক্টের দাম কত?',
-        'কিভাবে অর্ডার বা যোগাযোগ করবো?',
+        'হ্যালো! আপনাদের সার্ভিস কী কী?',
+        'দাম ও ডেলিভারি চার্জ কত?',
+        'কিভাবে অর্ডার করবো?',
       ]
     : [
-        'Hi! Who are you and what does your business offer?',
-        'What are your prices and delivery details?',
-        'How can I place an order or contact your team?',
+        'Hi! What products or services do you offer?',
+        'What are your prices and delivery charges?',
+        'How can I place an order?',
       ];
 
   const sendPreviewMessage = async (rawText: string) => {
@@ -79,7 +81,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
 
     const currentUser = auth.currentUser;
     if (!currentUser) {
-      setErrorText(t('Please sign in to run live AI preview.', 'লাইভ এআই প্রিভিউ চালাতে সাইন ইন করুন।'));
+      setErrorText(t('Please sign in to test your bot.', 'বট টেস্ট করতে সাইন ইন করুন।'));
       return;
     }
 
@@ -132,7 +134,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
           data?.error ||
             t(
               'Could not generate a preview reply right now. Please try again.',
-              'এই মুহূর্তে প্রিভিউ রিপ্লাই তৈরি করা যায়নি। আবার চেষ্টা করুন।'
+              'এই মুহূর্তে টেস্ট রিপ্লাই তৈরি করা যায়নি। আবার চেষ্টা করুন।'
             )
         );
       }
@@ -148,7 +150,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
     } catch (err: any) {
       setErrorText(
         err?.message ||
-          t('Network error while generating AI preview.', 'প্রিভিউ চলাকালীন নেটওয়ার্ক সমস্যা হয়েছে।')
+          t('Network error while generating reply.', 'টেস্ট চলাকালীন নেটওয়ার্ক সমস্যা হয়েছে।')
       );
     } finally {
       setSending(false);
@@ -163,25 +165,17 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
     void sendPreviewMessage(draftInput);
   };
 
-  return (
-    <section className="rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]">
-              <FlaskConical size={16} />
-            </span>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-[#F5F7F2]">
-              {t('Live AI Preview & Testing', 'লাইভ এআই প্রিভিউ ও টেস্টিং')}
-            </h2>
-          </div>
-          <p className="text-xs text-[#A1AAA2] leading-relaxed">
-            {t(
-              'Test how your assistant responds with your current Business Identity, AI Personality, Communication Style, and Knowledge Base before going live.',
-              'লাইভ হওয়ার আগেই আপনার বর্তমান বিজনেস আইডেন্টিটি, এআই পার্সোনালিটি, কমিউনিকেশন স্টাইল ও নলেজ দিয়ে অ্যাসিস্ট্যান্ট কীভাবে উত্তর দেয় তা এখানে সরাসরি টেস্ট করুন।'
-            )}
-          </p>
-        </div>
+  const content = (
+    <div className="space-y-3.5">
+      {/* Quiet 1-line meta + Reset button */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <p className="text-[#9AA49C]">
+          {t('Test chat only · Never sent to customers', 'শুধু টেস্ট চ্যাট · কাস্টমারের কাছে যায় না')}
+          <span className="text-[#657068]"> · </span>
+          <span className="text-[#D4DBD5]">
+            {displayBotName} ({personalityLabelMap[aiPersonality.personality]})
+          </span>
+        </p>
 
         {turns.length > 0 && (
           <button
@@ -190,38 +184,25 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
               setTurns([]);
               setErrorText(null);
             }}
-            className="min-h-[38px] rounded-xl border border-white/[0.12] bg-[#0B0D0C] px-3 py-1.5 text-xs font-semibold text-[#A1AAA2] hover:text-[#F5F7F2] inline-flex items-center gap-1.5 cursor-pointer"
+            className="inline-flex items-center gap-1 text-xs text-[#9AA49C] hover:text-[#F5F7F2] cursor-pointer"
           >
-            <RotateCcw size={13} />
-            <span>{t('Reset Chat', 'চ্যাট রিসেট')}</span>
+            <RotateCcw size={12} />
+            <span>{t('Reset', 'রিসেট')}</span>
           </button>
         )}
       </div>
 
-      {/* Explicit Test-Only Banner + Unboxed Active Config Line */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.05] px-3.5 py-2.5 text-[11px]">
-        <span className="font-semibold text-amber-200">
-          {t(
-            'Test Conversation Only — Messages here are never sent to real Messenger, Facebook, or WhatsApp customers.',
-            'শুধুমাত্র টেস্ট চ্যাট — এখানকার কোনো মেসেজ বাস্তব মেসেঞ্জার, ফেসবুক বা হোয়াটসঅ্যাপ কাস্টমারের কাছে পাঠানো হয় না।'
-          )}
-        </span>
-        <span className="text-[#A1AAA2] font-mono">
-          {displayBotName} · {displayBusinessName} · {personalityLabelMap[aiPersonality.personality]} · {aiPersonality.replyLength} · {aiPersonality.languagePreference.replace('_', ' ')}
-        </span>
-      </div>
-
-      {/* Conversation Area */}
+      {/* Chat Viewport */}
       <div
         ref={scrollRef}
-        className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] p-4 min-h-[220px] max-h-[380px] overflow-y-auto space-y-3"
+        className="rounded-lg border border-white/[0.08] bg-[#0B0D0C] p-3 sm:p-4 min-h-[220px] max-h-[360px] overflow-y-auto space-y-3"
       >
         {turns.length === 0 ? (
           <div className="py-6 text-center space-y-3">
-            <p className="text-xs font-semibold text-[#D4DBD5]">
+            <p className="text-xs text-[#9AA49C]">
               {t(
-                `Start a sample conversation with ${displayBotName}`,
-                `${displayBotName}-এর সাথে একটি নমুনা চ্যাট শুরু করুন`
+                `Try asking ${displayBotName} a sample customer question`,
+                `${displayBotName}-কে কাস্টমারের মতো একটি প্রশ্ন করে দেখুন`
               )}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -231,7 +212,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
                   type="button"
                   disabled={sending}
                   onClick={() => void sendPreviewMessage(prompt)}
-                  className="rounded-lg border border-white/[0.1] bg-[#121614] hover:border-[#B7F34A]/50 px-3 py-1.5 text-[11px] text-[#D4DBD5] hover:text-[#F5F7F2] transition-colors cursor-pointer disabled:opacity-50"
+                  className="rounded-lg border border-white/[0.1] bg-[#121614] hover:border-[#B7F34A]/50 px-3 py-1.5 text-xs text-[#D4DBD5] hover:text-[#F5F7F2] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {prompt}
                 </button>
@@ -247,29 +228,29 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
                 className={`flex items-start gap-2.5 ${isBot ? 'justify-start' : 'justify-end'}`}
               >
                 {isBot && (
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A] mt-0.5">
-                    <Bot size={14} />
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#B7F34A]/30 bg-[#B7F34A]/10 text-[#B7F34A] mt-0.5">
+                    <Bot size={13} />
                   </span>
                 )}
                 <div
-                  className={`max-w-[82%] rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                  className={`max-w-[88%] sm:max-w-[82%] rounded-lg border px-3 sm:px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
                     isBot
                       ? 'border-[#B7F34A]/25 bg-[#121614] text-[#F5F7F2]'
-                      : 'border-white/[0.12] bg-white/[0.06] text-[#F5F7F2]'
+                      : 'border-white/[0.12] bg-white/[0.05] text-[#F5F7F2]'
                   }`}
                 >
                   <span
-                    className={`block text-[10px] font-semibold mb-1 ${
-                      isBot ? 'text-[#B7F34A]' : 'text-[#A1AAA2]'
+                    className={`block text-[10px] font-medium mb-0.5 ${
+                      isBot ? 'text-[#B7F34A]' : 'text-[#9AA49C]'
                     }`}
                   >
-                    {isBot ? displayBotName : t('Sample Customer', 'নমুনা কাস্টমার')}
+                    {isBot ? displayBotName : t('Customer', 'কাস্টমার')}
                   </span>
                   {turn.text}
                 </div>
                 {!isBot && (
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-[#121614] text-[#A1AAA2] mt-0.5">
-                    <User size={14} />
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-[#121614] text-[#9AA49C] mt-0.5">
+                    <User size={13} />
                   </span>
                 )}
               </div>
@@ -278,7 +259,7 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
         )}
 
         {sending && (
-          <div className="flex items-center gap-2 text-xs text-[#A1AAA2] pl-1">
+          <div className="flex items-center gap-2 text-xs text-[#9AA49C] pl-1">
             <Loader2 size={13} className="animate-spin text-[#B7F34A]" />
             <span>
               {t(`${displayBotName} is replying...`, `${displayBotName} উত্তর লিখছে...`)}
@@ -289,13 +270,13 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
 
       {errorText && (
         <div className="flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-          <AlertCircle size={14} className="text-red-400 shrink-0" />
+          <AlertCircle size={13} className="text-red-400 shrink-0" />
           <span>{errorText}</span>
         </div>
       )}
 
       {/* Input Bar */}
-      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2.5">
+      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
         <input
           type="text"
           maxLength={1000}
@@ -303,20 +284,30 @@ export const MirrorBotAiPreview: React.FC<MirrorBotAiPreviewProps> = ({
           onChange={(e) => setDraftInput(e.target.value)}
           disabled={sending}
           placeholder={t(
-            'Type a sample customer question (Bangla, Banglish, or English)...',
-            'একটি নমুনা কাস্টমারের প্রশ্ন লিখুন (বাংলা, বাংলিশ বা ইংরেজি)...'
+            'Type a customer message...',
+            'কাস্টমারের একটি প্রশ্ন লিখুন...'
           )}
-          className="flex-1 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none disabled:opacity-60"
+          className="flex-1 rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none disabled:opacity-60"
         />
         <button
           type="submit"
           disabled={sending || !draftInput.trim()}
-          className="min-h-[42px] rounded-xl glossy-btn px-5 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+          className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] rounded-lg glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           {sending ? <Loader2 size={13} className="animate-spin text-black" /> : <Send size={13} />}
-          <span>{t('Send Test Message', 'টেস্ট মেসেজ পাঠান')}</span>
+          <span>{t('Send', 'পাঠান')}</span>
         </button>
       </form>
+    </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <section className="rounded-xl border border-white/[0.08] bg-[#121614] p-4 sm:p-6">
+      {content}
     </section>
   );
 };

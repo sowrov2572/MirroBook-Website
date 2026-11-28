@@ -1,6 +1,7 @@
 import React from 'react';
-import { ArrowDownRight, ArrowRight } from 'lucide-react';
+import { ArrowDownRight, ArrowRight, ExternalLink } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
+import { PORTFOLIO_EXTERNAL_URL } from './ShowcasesVault';
 
 interface HeroProps {
   onViewPackages: () => void;
@@ -12,7 +13,7 @@ export const Hero: React.FC<HeroProps> = ({ onViewPackages, onBrowseStore }) => 
   const { t } = useLanguage();
 
   return (
-    <section className="relative min-h-[calc(100svh-4rem)] lg:min-h-[86vh] flex flex-col justify-center items-center py-12 sm:py-16 lg:py-20 px-4 sm:px-6 lg:px-8 overflow-x-clip bg-[#0B0D0C] border-b border-white/[0.09]">
+    <section className="relative min-h-[calc(100svh-4rem)] lg:min-h-[86vh] flex flex-col justify-center items-center pt-10 pb-12 sm:py-16 lg:py-20 px-4 sm:px-6 lg:px-8 overflow-x-clip bg-[#0B0D0C] border-b border-white/[0.09]">
       {/* Full-Bleed Hero Banner with Balanced Matte Dark Scrim */}
       <div className="absolute inset-0 z-0">
         <img
@@ -38,11 +39,11 @@ export const Hero: React.FC<HeroProps> = ({ onViewPackages, onBrowseStore }) => 
       </div>
 
       {/* Centered Content Container */}
-      <div className="max-w-7xl mx-auto w-full relative z-10 flex flex-col items-center justify-center gap-10 sm:gap-12">
+      <div className="max-w-7xl mx-auto w-full relative z-10 flex flex-col items-center justify-center gap-8 sm:gap-12">
         {/* Top Centered Brand Lockup */}
         <div className="w-full max-w-3xl mx-auto text-center flex flex-col items-center space-y-4 sm:space-y-5">
           {/* 1. Main Heading */}
-          <h1 className="font-display text-4xl min-[375px]:text-5xl sm:text-6xl lg:text-[4.75rem] font-bold tracking-tight text-[#F5F7F2] leading-[1.05] [text-wrap:balance]">
+          <h1 className="font-display text-4xl min-[375px]:text-5xl sm:text-6xl lg:text-[4.75rem] font-bold tracking-tight text-[#F5F7F2] leading-[1.08] [text-wrap:balance]">
             {t('MirrorBook', 'মিরর বুক')}
           </h1>
 
@@ -59,25 +60,35 @@ export const Hero: React.FC<HeroProps> = ({ onViewPackages, onBrowseStore }) => 
             )}
           </p>
 
-          {/* 4. Action Buttons */}
-          <div className="w-full flex flex-col min-[420px]:flex-row flex-wrap items-stretch min-[420px]:items-center justify-center gap-2.5 sm:gap-3 pt-2">
+          {/* 4. Action Buttons: View Packages, Plugins & Software, Our Portfolio */}
+          <div className="w-full sm:w-auto flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 pt-2">
             <button
               type="button"
               onClick={onViewPackages}
-              className="min-h-[44px] px-5 sm:px-6 py-3 text-xs glossy-btn rounded-xl flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] px-5 sm:px-6 py-3 text-xs sm:text-sm glossy-btn rounded-xl flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <span>{t('View Packages', 'প্যাকেজ দেখুন')}</span>
-              <ArrowDownRight size={15} />
+              <ArrowDownRight size={15} className="shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onBrowseStore}
-              className="min-h-[44px] px-5 sm:px-6 py-3 text-xs font-semibold glossy-btn-secondary rounded-xl flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] px-5 sm:px-6 py-3 text-xs sm:text-sm font-semibold glossy-btn-secondary rounded-xl flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <span>{t('Browse Plugins', 'প্লাগইন ও সফটওয়্যার')}</span>
-              <ArrowRight size={15} />
+              <ArrowRight size={15} className="shrink-0" />
             </button>
+
+            <a
+              href={PORTFOLIO_EXTERNAL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full sm:w-auto min-h-[44px] px-5 sm:px-6 py-3 text-xs sm:text-sm font-semibold glossy-btn-secondary rounded-xl flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <span>{t('Our Portfolio', 'আমাদের পোর্টফোলিও')}</span>
+              <ExternalLink size={14} className="shrink-0" />
+            </a>
           </div>
         </div>
 

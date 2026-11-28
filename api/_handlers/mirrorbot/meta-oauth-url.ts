@@ -13,8 +13,6 @@ const CHANNEL_SCOPES: Record<MetaChannelType, string> = {
     'pages_messaging',
     'pages_manage_metadata',
     'pages_read_engagement',
-    'pages_read_user_content',
-    'pages_manage_engagement',
     'business_management',
   ].join(','),
   messenger: [
@@ -22,8 +20,6 @@ const CHANNEL_SCOPES: Record<MetaChannelType, string> = {
     'pages_messaging',
     'pages_manage_metadata',
     'pages_read_engagement',
-    'pages_read_user_content',
-    'pages_manage_engagement',
     'business_management',
   ].join(','),
   whatsapp: [

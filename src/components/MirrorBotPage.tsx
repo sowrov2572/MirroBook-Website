@@ -2,39 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  BookOpen,
-  Brain,
-  Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Copy,
   Database,
-  Edit3,
-  ExternalLink,
-  Facebook,
-  Globe,
-  Image as ImageIcon,
-  Loader2,
-  Lock,
-  MessageCircle,
-  MessageSquare,
-  Plus,
-  Power,
-  RefreshCw,
-  Save,
-  Send,
   ShieldCheck,
-  Sparkles,
-  Trash2,
-  Unlink,
   UserPlus,
-  Users,
-  Wand2,
-  Wrench,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   AppUser,
@@ -42,13 +14,9 @@ import {
   MirrorBotBusinessIdentity,
   MirrorBotKnowledgeCategory,
   MirrorBotKnowledgeItem,
-  MirrorBotKnowledgeSource,
   MirrorBotVaultWorkspace,
   isVerifiedAdminUser,
 } from '../types';
-import { MirrorBotAdminDiagnostics } from './MirrorBotAdminDiagnostics';
-import { MirrorBotPersonalityPanel } from './MirrorBotPersonalityPanel';
-import { MirrorBotAiPreview } from './MirrorBotAiPreview';
 import {
   DEFAULT_VAULT_AI_PERSONALITY,
   auth,
@@ -61,6 +29,23 @@ import {
   syncMirrorBotChannelStatusToVault,
 } from '../utils/firebase';
 import { useLanguage } from '../utils/i18n';
+import { MirrorBotOverview, MirrorBotSectionTab } from './MirrorBotOverview';
+import {
+  MetaChannel,
+  MirrorBotConnectionPanel,
+  PendingSelection,
+} from './MirrorBotConnectionPanel';
+import { MirrorBotBusinessSetup } from './MirrorBotBusinessSetup';
+import { MirrorBotKnowledgeSetup } from './MirrorBotKnowledgeSetup';
+import { MirrorBotPersonalityPanel } from './MirrorBotPersonalityPanel';
+import {
+  ActivitySubTab,
+  MirrorBotActivity,
+  RecipientSummary,
+  ReplyLogChannel,
+  ReplyLogEntry,
+} from './MirrorBotActivity';
+import { MirrorBotAdminDiagnostics } from './MirrorBotAdminDiagnostics';
 
 export interface MirrorBotPageProps {
   user: AppUser | null;
@@ -81,7 +66,6 @@ export interface MirrorBotPageProps {
   }) => Promise<void>;
 }
 
-type MetaChannel = 'facebook' | 'messenger' | 'whatsapp';
 type ChannelSyncScope = MetaChannel | 'all';
 
 interface SafeBackendWorkspace {
@@ -126,102 +110,16 @@ interface SafeBackendWorkspace {
   };
 }
 
-interface PendingSelection {
-  sessionId: string;
-  channel: MetaChannel;
-  pages: Array<{
-    id: string;
-    name: string;
-    category: string;
-    alreadyConnectedToOther?: boolean;
-    alreadyConnectedToSelf?: boolean;
-  }>;
-  whatsappNumbers: Array<{
-    wabaId: string;
-    wabaName: string;
-    phoneNumberId: string;
-    displayPhone: string;
-    verifiedName: string;
-    alreadyConnectedToOther?: boolean;
-    alreadyConnectedToSelf?: boolean;
-  }>;
-}
-
-type ReplyLogChannel = 'messenger' | 'facebook_comment' | 'whatsapp' | 'web_test';
-
-interface ReplyLogEntry {
-  id: string;
-  tenantUid: string;
-  channel: ReplyLogChannel;
-  senderId: string;
-  senderName: string;
-  customerMessage: string;
-  hasImage: boolean;
-  botReply: string;
-  status: 'sent' | 'failed';
-  errorNote?: string;
-  createdAt: string;
-}
-
-interface RecipientSummary {
-  senderId: string;
-  senderName: string;
-  channel: ReplyLogChannel;
-  replyCount: number;
-  lastRepliedAt: string;
-  lastCustomerMessage: string;
-  lastBotReply: string;
-  lastStatus: 'sent' | 'failed';
-}
-
-interface ReplyActivitySummary {
-  totalReplies: number;
-  sentCount: number;
-  failedCount: number;
-  uniqueRecipients: number;
-  byChannel: {
-    messenger: number;
-    facebook_comment: number;
-    whatsapp: number;
-    web_test: number;
-  };
-}
-
-const EMPTY_REPLY_SUMMARY: ReplyActivitySummary = {
-  totalReplies: 0,
-  sentCount: 0,
-  failedCount: 0,
-  uniqueRecipients: 0,
-  byChannel: {
-    messenger: 0,
-    facebook_comment: 0,
-    whatsapp: 0,
-    web_test: 0,
-  },
-};
-
-function formatReplyTimestamp(iso: string, isBangla: boolean): string {
+function formatShortTimestamp(iso: string, isBangla: boolean): string {
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-  if (diffSec < 45) return isBangla ? 'এইমাত্র' : 'Just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return isBangla ? `${diffMin} মি. আগে` : `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return isBangla ? `${diffHr} ঘণ্টা আগে` : `${diffHr}h ago`;
   return date.toLocaleString(isBangla ? 'bn-BD' : 'en-US', {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
   });
-}
-
-function getInitialBadge(name: string): string {
-  const cleaned = String(name || '').replace(/^\+/, '').trim();
-  if (!cleaned) return 'C';
-  return cleaned.charAt(0).toUpperCase();
 }
 
 async function getBearerHeaders(): Promise<Record<string, string>> {
@@ -241,6 +139,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   onSaveBusinessInfo,
 }) => {
   const { isBn: isBangla, t } = useLanguage();
+  const [activeTab, setActiveTab] = useState<MirrorBotSectionTab>('channels');
   const [backendWorkspace, setBackendWorkspace] = useState<SafeBackendWorkspace | null>(null);
   const [metaOAuthConfigured, setMetaOAuthConfigured] = useState<boolean | null>(null);
   const [envWhatsAppConfigured, setEnvWhatsAppConfigured] = useState(false);
@@ -250,19 +149,19 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [togglingAutoReply, setTogglingAutoReply] = useState(false);
   const [pendingSelection, setPendingSelection] = useState<PendingSelection | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [copiedUrlKey, setCopiedUrlKey] = useState<string | null>(null);
 
-  // Direct WhatsApp Cloud API connect (Phone Number ID + Access Token) state
+  // Advanced manual WhatsApp connect state (collapsed by default)
   const [showDirectWaForm, setShowDirectWaForm] = useState(false);
   const [directWaPhoneId, setDirectWaPhoneId] = useState('');
   const [directWaToken, setDirectWaToken] = useState('');
   const [directWaWabaId, setDirectWaWabaId] = useState('');
   const [savingDirectWa, setSavingDirectWa] = useState(false);
   const [syncingEnvWa, setSyncingEnvWa] = useState(false);
-  const lastHandledOAuthSigRef = useRef<string>('');
 
-  // Inline Business Identity editor state (never navigates away from Mirror Bot overview)
-  const [isEditingBusiness, setIsEditingBusiness] = useState(false);
+  const lastHandledOAuthSigRef = useRef<string>('');
+  const lastSyncedProfileSigRef = useRef<string>('');
+
+  // Business Identity form state (directly editable, clean dirty tracking)
   const [editBusinessName, setEditBusinessName] = useState('');
   const [editBusinessDescription, setEditBusinessDescription] = useState('');
   const [editWebsiteUrl, setEditWebsiteUrl] = useState('');
@@ -271,11 +170,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [editBotName, setEditBotName] = useState('AI Assistant');
   const [editBotDescription, setEditBotDescription] = useState('');
   const [editWorkPoints, setEditWorkPoints] = useState<string[]>(['']);
+  const [businessDirty, setBusinessDirty] = useState(false);
   const [savingBusiness, setSavingBusiness] = useState(false);
   const [suggestingNames, setSuggestingNames] = useState(false);
   const [suggestedNames, setSuggestedNames] = useState<string[]>([]);
 
-  // AI Personality & Communication Style state
+  // AI Style & Personality state
   const [aiPersonality, setAiPersonality] = useState<MirrorBotAiPersonality>({
     ...DEFAULT_VAULT_AI_PERSONALITY,
   });
@@ -286,7 +186,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     text: string;
   } | null>(null);
 
-  // Business Data & AI Knowledge Integration state
+  // Business Knowledge state
   const [knowledgeText, setKnowledgeText] = useState('');
   const [knowledgeItems, setKnowledgeItems] = useState<MirrorBotKnowledgeItem[]>([]);
   const [autoLearnKnowledge, setAutoLearnKnowledge] = useState(true);
@@ -301,7 +201,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [newCardContent, setNewCardContent] = useState('');
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
 
-  // Website Knowledge Import state (strictly isolated per workspace)
+  // Website Import state (isolated per workspace)
   const [websiteUrlInput, setWebsiteUrlInput] = useState('');
   const [importedWebsiteUrl, setImportedWebsiteUrl] = useState('');
   const [websiteKnowledgeText, setWebsiteKnowledgeText] = useState('');
@@ -323,15 +223,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     websiteUrl: string;
   } | null>(null);
   const [applyingWebsiteIdentity, setApplyingWebsiteIdentity] = useState(false);
-  const [showWebsitePreview, setShowWebsitePreview] = useState(false);
 
-  // Auto-Reply Activity & Recent Replies state
+  // Activity, Testing & History state
+  const [activeActivitySubTab, setActiveActivitySubTab] = useState<ActivitySubTab>('test');
   const [replyLogs, setReplyLogs] = useState<ReplyLogEntry[]>([]);
   const [recipients, setRecipients] = useState<RecipientSummary[]>([]);
-  const [replySummary, setReplySummary] = useState<ReplyActivitySummary>(EMPTY_REPLY_SUMMARY);
   const [loadingReplies, setLoadingReplies] = useState(true);
   const [refreshingReplies, setRefreshingReplies] = useState(false);
-  const [activeActivityTab, setActiveActivityTab] = useState<'recent' | 'recipients'>('recent');
   const [channelFilter, setChannelFilter] = useState<'all' | ReplyLogChannel>('all');
   const [testSenderName, setTestSenderName] = useState('');
   const [testMessage, setTestMessage] = useState('');
@@ -345,13 +243,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const callbackUrl = `${currentOrigin}/api/mirrorbot/meta-callback`;
   const webhookUrl = `${currentOrigin}/api/mirrorbot/meta-webhook`;
 
-  const handleCopySetupUrl = (value: string, key: string) => {
-    navigator.clipboard?.writeText(value).catch(() => {});
-    setCopiedUrlKey(key);
-    setTimeout(() => setCopiedUrlKey(null), 2000);
-  };
-
-  // Channel-scoped merge prevents connecting Facebook/Messenger from ever resetting WhatsApp (and vice versa)
+  // Channel-scoped merge prevents Facebook/Messenger updates from ever resetting WhatsApp (and vice versa)
   const mergeBackendWorkspace = (
     incoming: SafeBackendWorkspace,
     scope: ChannelSyncScope | 'status'
@@ -361,7 +253,10 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (scope === 'facebook' || scope === 'messenger') {
         return {
           ...incoming,
-          whatsapp: prev.whatsapp.connected && !incoming.whatsapp.connected ? prev.whatsapp : incoming.whatsapp,
+          whatsapp:
+            prev.whatsapp.connected && !incoming.whatsapp.connected
+              ? prev.whatsapp
+              : incoming.whatsapp,
         };
       }
       if (scope === 'whatsapp') {
@@ -389,27 +284,19 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
               ? prev.messenger
               : incoming.messenger,
           whatsapp:
-            prev.whatsapp.connected && !incoming.whatsapp.connected ? prev.whatsapp : incoming.whatsapp,
+            prev.whatsapp.connected && !incoming.whatsapp.connected
+              ? prev.whatsapp
+              : incoming.whatsapp,
         };
       }
       return incoming;
     });
   };
 
-  // Channel-scoped Firestore Vault sync: NEVER overwrites untouched channels
+  // Channel-scoped Firestore Vault sync: never overwrites untouched channels
   const persistSafeChannelMeta = async (ws: SafeBackendWorkspace, scope: ChannelSyncScope) => {
     if (!user?.uid) return;
-    if (scope === 'facebook') {
-      await syncMirrorBotChannelStatusToVault(user.uid, {
-        autoReplyEnabled: ws.autoReplyEnabled,
-        facebookPageConnected: ws.facebookPage.connected,
-        facebookPageId: ws.facebookPage.pageId,
-        facebookPageName: ws.facebookPage.pageName,
-        messengerConnected: ws.messenger.connected,
-      });
-      return;
-    }
-    if (scope === 'messenger') {
+    if (scope === 'facebook' || scope === 'messenger') {
       await syncMirrorBotChannelStatusToVault(user.uid, {
         autoReplyEnabled: ws.autoReplyEnabled,
         facebookPageConnected: ws.facebookPage.connected,
@@ -457,14 +344,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           setMetaOAuthConfigured(data.metaOAuthConfigured);
         }
         setEnvWhatsAppConfigured(Boolean(data.envWhatsAppConfigured));
-        setEnvWhatsAppPhoneId(typeof data.envWhatsAppPhoneId === 'string' ? data.envWhatsAppPhoneId : '');
+        setEnvWhatsAppPhoneId(
+          typeof data.envWhatsAppPhoneId === 'string' ? data.envWhatsAppPhoneId : ''
+        );
         if (data.workspace) {
           const ws = data.workspace as SafeBackendWorkspace;
           mergeBackendWorkspace(ws, 'status');
           if (ws.aiPersonality && !personalityDirty && !vaultWorkspace?.aiPersonality) {
             setAiPersonality(sanitizeVaultAiPersonality(ws.aiPersonality));
           }
-          // Keep Firestore Vault in sync if server has a newly persisted Facebook or WhatsApp connection
           if (ws.whatsapp.connected && !vaultWorkspace?.whatsappConnected) {
             persistSafeChannelMeta(ws, 'whatsapp').catch(() => {});
           }
@@ -495,7 +383,9 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           setKnowledgeText((prev) => (prev ? prev : data.knowledgeText));
         }
         if (Array.isArray(data.knowledgeItems) && data.knowledgeItems.length > 0) {
-          setKnowledgeItems((prev) => (prev.length >= data.knowledgeItems.length ? prev : data.knowledgeItems));
+          setKnowledgeItems((prev) =>
+            prev.length >= data.knowledgeItems.length ? prev : data.knowledgeItems
+          );
         }
         if (typeof data.autoLearnKnowledge === 'boolean') {
           setAutoLearnKnowledge(data.autoLearnKnowledge);
@@ -536,7 +426,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (res.ok && data?.success) {
         setReplyLogs(Array.isArray(data.logs) ? data.logs : []);
         setRecipients(Array.isArray(data.recipients) ? data.recipients : []);
-        if (data.summary) setReplySummary(data.summary);
       }
     } catch {
       // Keep last known activity visible
@@ -546,10 +435,10 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Hydrate Identity, AI Personality, Knowledge & Inline Business Editor from Firestore Vault
+  // Hydrate Identity, Personality & Knowledge from Firestore Vault
   useEffect(() => {
     if (!vaultWorkspace) return;
-    if (!isEditingBusiness) {
+    if (!businessDirty) {
       const idn = sanitizeVaultBusinessIdentity(vaultWorkspace.businessIdentity, {
         businessName: vaultWorkspace.businessName,
         botName: vaultWorkspace.botName,
@@ -610,7 +499,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     JSON.stringify(vaultWorkspace?.aiPersonality || {}),
   ]);
 
-  // Ensure signed-in user has Mirror Bot activated in Vault & load channel status + knowledge + reply activity
+  // Activate Vault workspace & fetch status/knowledge/replies on sign-in
   useEffect(() => {
     if (!embeddedInVault) {
       window.scrollTo({ top: 0, behavior: 'instant' });
@@ -627,14 +516,36 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
     const pollId = window.setInterval(() => {
       fetchReplyActivity(true);
-    }, 15000);
+    }, 20000);
 
     return () => window.clearInterval(pollId);
   }, [user?.uid]);
 
-  // Keep backend live-webhook workspace synced with latest Vault business identity, personality & integrated data
+  // Deduplicated background sync of Vault workspace to backend live webhook store
   useEffect(() => {
     if (!user || !auth.currentUser || !vaultWorkspace) return;
+    const payload = {
+      action: 'save_profile',
+      businessName: vaultWorkspace.businessName,
+      botName: vaultWorkspace.botName,
+      workPoints: vaultWorkspace.workPoints,
+      autoReplyEnabled: vaultWorkspace.autoReplyEnabled,
+      knowledgeText: vaultWorkspace.knowledgeText || '',
+      knowledgeItems: vaultWorkspace.knowledgeItems || [],
+      autoLearnKnowledge: vaultWorkspace.autoLearnKnowledge !== false,
+      websiteUrl: vaultWorkspace.websiteUrl || '',
+      websiteKnowledgeText: vaultWorkspace.websiteKnowledgeText || '',
+      websiteImportedAt: vaultWorkspace.websiteImportedAt || '',
+      websitePagesCrawled: vaultWorkspace.websitePagesCrawled || 0,
+      ...(vaultWorkspace.businessIdentity
+        ? { businessIdentity: vaultWorkspace.businessIdentity }
+        : {}),
+      ...(vaultWorkspace.aiPersonality ? { aiPersonality: vaultWorkspace.aiPersonality } : {}),
+    };
+    const sig = `${user.uid}:${JSON.stringify(payload)}`;
+    if (lastSyncedProfileSigRef.current === sig) return;
+    lastSyncedProfileSigRef.current = sig;
+
     let cancelled = false;
     (async () => {
       try {
@@ -643,26 +554,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         await fetch('/api/mirrorbot/meta-connect', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
-          body: JSON.stringify({
-            action: 'save_profile',
-            businessName: vaultWorkspace.businessName,
-            botName: vaultWorkspace.botName,
-            workPoints: vaultWorkspace.workPoints,
-            autoReplyEnabled: vaultWorkspace.autoReplyEnabled,
-            knowledgeText: vaultWorkspace.knowledgeText || '',
-            knowledgeItems: vaultWorkspace.knowledgeItems || [],
-            autoLearnKnowledge: vaultWorkspace.autoLearnKnowledge !== false,
-            websiteUrl: vaultWorkspace.websiteUrl || '',
-            websiteKnowledgeText: vaultWorkspace.websiteKnowledgeText || '',
-            websiteImportedAt: vaultWorkspace.websiteImportedAt || '',
-            websitePagesCrawled: vaultWorkspace.websitePagesCrawled || 0,
-            ...(vaultWorkspace.businessIdentity
-              ? { businessIdentity: vaultWorkspace.businessIdentity }
-              : {}),
-            ...(vaultWorkspace.aiPersonality
-              ? { aiPersonality: vaultWorkspace.aiPersonality }
-              : {}),
-          }),
+          body: JSON.stringify(payload),
         });
       } catch {
         // Silent background sync
@@ -688,7 +580,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     JSON.stringify(vaultWorkspace?.aiPersonality || {}),
   ]);
 
-  // Unified resilient OAuth callback payload handler (postMessage + BroadcastChannel + localStorage + URL fallback)
+  // Unified Meta OAuth callback payload handler
   const processOAuthPayload = async (payload: any) => {
     if (!payload || typeof payload !== 'object') return;
     if (
@@ -746,13 +638,10 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           type: 'success',
           text:
             channel === 'whatsapp'
-              ? t(
-                  'WhatsApp Business connected permanently! Your Facebook Page & Messenger remain untouched.',
-                  'হোয়াটসঅ্যাপ বিজনেস স্থায়ীভাবে কানেক্ট হয়েছে! আপনার ফেসবুক পেজ ও মেসেঞ্জার অক্ষুণ্ণ রয়েছে।'
-                )
+              ? t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!')
               : t(
-                  'Connected! Mirror Bot is now automatically replying using your integrated business data.',
-                  'কানেক্ট সফল হয়েছে! মিরর বট এখন আপনার ইন্টিগ্রেটেড ব্যবসার ডাটা থেকে অটোমেটিক রিপ্লাই দিচ্ছে।'
+                  'Facebook Page & Messenger connected!',
+                  'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!'
                 ),
         });
         return;
@@ -774,13 +663,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         setNotice({
           type: 'error',
           text: t(
-            'No WhatsApp Business numbers were returned by Meta OAuth. You can connect directly below using your Phone Number ID & Access Token.',
-            'মেটা OAuth থেকে কোনো হোয়াটসঅ্যাপ বিজনেস নম্বর পাওয়া যায়নি। নিচে আপনার Phone Number ID ও Access Token দিয়ে সরাসরি কানেক্ট করতে পারবেন।'
+            'No WhatsApp Business numbers were found. You can connect using Phone Number ID & Token below.',
+            'কোনো হোয়াটসঅ্যাপ বিজনেস নম্বর পাওয়া যায়নি। নিচে অ্যাডভান্সড কানেকশন ব্যবহার করতে পারেন।'
           ),
         });
         return;
       }
 
+      setActiveTab('channels');
       setPendingSelection({
         sessionId: String(payload.sessionId || ''),
         channel,
@@ -790,7 +680,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Listen for Meta OAuth popup callback across postMessage, BroadcastChannel, localStorage, and URL query fallback
+  // Listen for Meta OAuth callback across postMessage, BroadcastChannel, localStorage, and URL query fallback
   useEffect(() => {
     const consumeStoredOAuthResult = () => {
       try {
@@ -798,7 +688,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         if (!raw) return;
         const parsed = JSON.parse(raw);
         window.localStorage.removeItem('mirrorbot_meta_oauth_result');
-        if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < 60_000 && parsed.data) {
+        if (
+          parsed &&
+          typeof parsed.ts === 'number' &&
+          Date.now() - parsed.ts < 60_000 &&
+          parsed.data
+        ) {
           void processOAuthPayload(parsed.data);
         }
       } catch {
@@ -847,11 +742,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
     window.addEventListener('message', handleMessage);
     window.addEventListener('storage', handleStorage);
-
-    // Check for any pending handoff stored while tab was returning from Meta OAuth
     consumeStoredOAuthResult();
 
-    // Check URL query fallback params (when user completes Meta OAuth in the same tab)
     if (user && auth.currentUser && typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const oauthStatus = urlParams.get('meta_oauth_status');
@@ -860,7 +752,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const oauthError = (urlParams.get('meta_oauth_error') || '').trim();
 
       if (oauthStatus) {
-        // Immediately clean URL query parameters so page refreshes never replay them
         const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
         window.history.replaceState({}, '', cleanUrl);
 
@@ -949,8 +840,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           text:
             data?.error ||
             t(
-              'Facebook & WhatsApp direct login is not active yet. Please contact MirrorBook support.',
-              'ফেসবুক ও হোয়াটসঅ্যাপ ডিরেক্ট লগইন এখনো অ্যাক্টিভ হয়নি। মিরর বুক সাপোর্টে যোগাযোগ করুন।'
+              'Direct login is not active yet. Please contact MirrorBook support.',
+              'ডিরেক্ট লগইন এখনো অ্যাক্টিভ হয়নি। মিরর বুক সাপোর্টে যোগাযোগ করুন।'
             ),
         });
         return;
@@ -978,7 +869,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         if (popup.closed) {
           window.clearInterval(pollTimer);
           setConnectingChannel((curr) => (curr === channel ? null : curr));
-          // Always re-check localStorage handoff & Firestore server status after popup closes
           window.setTimeout(() => {
             try {
               const raw = window.localStorage.getItem('mirrorbot_meta_oauth_result');
@@ -1028,8 +918,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setNotice({
         type: 'error',
         text: t(
-          'Please paste your valid WhatsApp Cloud API Access Token.',
-          'অনুগ্রহ করে আপনার সঠিক WhatsApp Cloud API Access Token পেস্ট করুন।'
+          'Please paste a valid WhatsApp Access Token.',
+          'অনুগ্রহ করে সঠিক WhatsApp Access Token পেস্ট করুন।'
         ),
       });
       return;
@@ -1054,8 +944,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         throw new Error(
           data?.error ||
             t(
-              'Could not verify & connect WhatsApp credentials.',
-              'হোয়াটসঅ্যাপ Phone Number ID ও Access Token ভেরিফাই করা যায়নি।'
+              'Could not verify WhatsApp credentials.',
+              'হোয়াটসঅ্যাপ Phone Number ID ও Token ভেরিফাই করা যায়নি।'
             )
         );
       }
@@ -1070,17 +960,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setShowDirectWaForm(false);
       setNotice({
         type: 'success',
-        text: t(
-          'WhatsApp Business connected & encrypted permanently in Firestore! Your Facebook Page & Messenger remain untouched.',
-          'হোয়াটসঅ্যাপ বিজনেস এনক্রিপ্ট করে স্থায়ীভাবে কানেক্ট হয়েছে! আপনার ফেসবুক পেজ ও মেসেঞ্জার অক্ষুণ্ণ রয়েছে।'
-        ),
+        text: t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text:
-          err?.message ||
-          t('Failed to connect WhatsApp.', 'হোয়াটসঅ্যাপ কানেক্ট ব্যর্থ হয়েছে।'),
+        text: err?.message || t('Failed to connect WhatsApp.', 'হোয়াটসঅ্যাপ কানেক্ট ব্যর্থ হয়েছে।'),
       });
     } finally {
       setSavingDirectWa(false);
@@ -1100,13 +985,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        throw new Error(
-          data?.error ||
-            t(
-              'Could not connect WhatsApp from server environment variables.',
-              'সার্ভার এনভায়রনমেন্ট ভেরিয়েবল থেকে হোয়াটসঅ্যাপ কানেক্ট করা যায়নি।'
-            )
-        );
+        throw new Error(data?.error || 'Could not connect WhatsApp from server config.');
       }
       if (data.workspace) {
         mergeBackendWorkspace(data.workspace, 'whatsapp');
@@ -1115,17 +994,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setShowDirectWaForm(false);
       setNotice({
         type: 'success',
-        text: t(
-          'WhatsApp Business synced from server environment and connected permanently!',
-          'সার্ভার এনভায়রনমেন্ট থেকে হোয়াটসঅ্যাপ বিজনেস স্থায়ীভাবে কানেক্ট হয়েছে!'
-        ),
+        text: t('WhatsApp connected from server config!', 'সার্ভার কনফিগ থেকে হোয়াটসঅ্যাপ কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text:
-          err?.message ||
-          t('Failed to sync WhatsApp from env.', 'এনভায়রনমেন্ট থেকে হোয়াটসঅ্যাপ কানেক্ট ব্যর্থ হয়েছে।'),
+        text: err?.message || 'Failed to sync WhatsApp from env.',
       });
     } finally {
       setSyncingEnvWa(false);
@@ -1150,8 +1024,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         throw new Error(
-          data?.error ||
-            t('Could not connect Facebook Page.', 'ফেসবুক পেজ কানেক্ট করা যায়নি।')
+          data?.error || t('Could not connect Facebook Page.', 'ফেসবুক পেজ কানেক্ট করা যায়নি।')
         );
       }
       if (data.workspace) {
@@ -1161,10 +1034,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setPendingSelection(null);
       setNotice({
         type: 'success',
-        text: t(
-          'Facebook Page & Messenger connected! Your WhatsApp connection remains untouched.',
-          'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে! আপনার হোয়াটসঅ্যাপ কানেকশন অক্ষুণ্ণ রয়েছে।'
-        ),
+        text: t('Facebook Page & Messenger connected!', 'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1205,10 +1075,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setPendingSelection(null);
       setNotice({
         type: 'success',
-        text: t(
-          'WhatsApp Business connected! Your Facebook Page & Messenger remain untouched.',
-          'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে! আপনার ফেসবুক পেজ ও মেসেঞ্জার অক্ষুণ্ণ রয়েছে।'
-        ),
+        text: t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1234,12 +1101,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (res.ok && data?.workspace) {
         if (channel === 'whatsapp') {
           setBackendWorkspace((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  whatsapp: data.workspace.whatsapp,
-                }
-              : data.workspace
+            prev ? { ...prev, whatsapp: data.workspace.whatsapp } : data.workspace
           );
           await syncMirrorBotChannelStatusToVault(user.uid, {
             whatsappConnected: false,
@@ -1248,16 +1110,9 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           });
         } else if (channel === 'messenger') {
           setBackendWorkspace((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  messenger: data.workspace.messenger,
-                }
-              : data.workspace
+            prev ? { ...prev, messenger: data.workspace.messenger } : data.workspace
           );
-          await syncMirrorBotChannelStatusToVault(user.uid, {
-            messengerConnected: false,
-          });
+          await syncMirrorBotChannelStatusToVault(user.uid, { messengerConnected: false });
         } else {
           setBackendWorkspace((prev) =>
             prev
@@ -1311,32 +1166,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Inline Business Identity editor handlers
-  const handleStartEditBusiness = () => {
-    const idn = sanitizeVaultBusinessIdentity(
-      vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
-      {
-        businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || '',
-        botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
-        websiteUrl: vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
-      }
-    );
-    setEditBusinessName(idn.businessName || '');
-    setEditBusinessDescription(idn.businessDescription || '');
-    setEditWebsiteUrl(idn.websiteUrl || '');
-    setEditBusinessCategory(idn.businessCategory || '');
-    setEditContactInformation(idn.contactInformation || '');
-    setEditBotName(idn.botName || 'AI Assistant');
-    setEditBotDescription(idn.botDescription || '');
-    const existingPts =
-      vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
-        ? vaultWorkspace.workPoints
-        : backendWorkspace?.workPoints || [];
-    setEditWorkPoints(existingPts.length > 0 ? existingPts : ['']);
-    setSuggestedNames([]);
-    setIsEditingBusiness(true);
-  };
-
   const handleSuggestBotNames = async () => {
     setSuggestingNames(true);
     try {
@@ -1375,7 +1204,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  const handleSaveInlineBusiness = async (e: React.FormEvent) => {
+  const handleSaveBusiness = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || savingBusiness) return;
     const cleanedBusiness = editBusinessName.trim();
@@ -1450,20 +1279,17 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (nextIdentity.websiteUrl && !websiteUrlInput) {
         setWebsiteUrlInput(nextIdentity.websiteUrl);
       }
-      setIsEditingBusiness(false);
+      setBusinessDirty(false);
       setNotice({
         type: 'success',
-        text: t(
-          'Business Identity saved and synced live to all connected channels!',
-          'বিজনেস আইডেন্টিটি সংরক্ষণ হয়েছে এবং সব লাইভ চ্যানেলে সিঙ্ক হয়ে গেছে!'
-        ),
+        text: t('Business info saved!', 'ব্যবসার তথ্য সেভ হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
         text:
           err?.message ||
-          t('Unable to save business identity right now.', 'বিজনেস আইডেন্টিটি সংরক্ষণ করা যায়নি।'),
+          t('Unable to save business info right now.', 'ব্যবসার তথ্য সেভ করা যায়নি।'),
       });
     } finally {
       setSavingBusiness(false);
@@ -1496,27 +1322,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setPersonalityDirty(false);
       setPersonalityNotice({
         type: 'success',
-        text: t(
-          'AI Personality & Communication Style saved! Applied live across Messenger, Facebook comments, WhatsApp, and Preview.',
-          'এআই পার্সোনালিটি ও কমিউনিকেশন স্টাইল সেভ হয়েছে! মেসেঞ্জার, ফেসবুক কমেন্ট, হোয়াটসঅ্যাপ ও প্রিভিউতে সাথে সাথেই চালু হয়ে গেছে।'
-        ),
+        text: t('AI style saved and applied live!', 'এআই স্টাইল সেভ ও লাইভ চালু হয়েছে!'),
       });
     } catch (err: any) {
       setPersonalityNotice({
         type: 'error',
-        text:
-          err?.message ||
-          t(
-            'Could not save AI Personality settings right now.',
-            'এই মুহূর্তে এআই পার্সোনালিটি সেভ করা যায়নি।'
-          ),
+        text: err?.message || t('Could not save AI style.', 'এআই স্টাইল সেভ করা যায়নি।'),
       });
     } finally {
       setSavingPersonality(false);
     }
   };
 
-  // Business Data & AI Knowledge Integration handlers
   const handleSaveIntegratedData = async (
     nextText = knowledgeText,
     nextItems = knowledgeItems,
@@ -1551,34 +1368,19 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         }),
       });
       const data = await res.json().catch(() => null);
-      if (res.ok && data?.success) {
-        if (Array.isArray(data.knowledgeItems)) {
-          setKnowledgeItems(data.knowledgeItems);
-        }
-        setKnowledgeDirty(false);
-        setNotice({
-          type: 'success',
-          text:
-            successMsg ||
-            t(
-              'Business data integrated! Mirror Bot will now reply live directly from this data.',
-              'ব্যবসার ডাটা ইন্টিগ্রেট হয়ে গেছে! মিরর বট এখন সরাসরি এই ডাটা থেকেই লাইভ রিপ্লাই দেবে।'
-            ),
-        });
-      } else {
-        setKnowledgeDirty(false);
-        setNotice({
-          type: 'success',
-          text: t(
-            'Business data saved to your Vault and synced.',
-            'ব্যবসার ডাটা আপনার ভল্টে সংরক্ষণ হয়েছে।'
-          ),
-        });
+      if (res.ok && data?.success && Array.isArray(data.knowledgeItems)) {
+        setKnowledgeItems(data.knowledgeItems);
       }
+      setKnowledgeDirty(false);
+      setNotice({
+        type: 'success',
+        text:
+          successMsg || t('Business knowledge saved!', 'ব্যবসার তথ্যভাণ্ডার সেভ হয়েছে!'),
+      });
     } catch {
       setNotice({
         type: 'error',
-        text: t('Could not save business data right now.', 'ব্যবসার ডাটা সংরক্ষণ করা যায়নি।'),
+        text: t('Could not save business knowledge.', 'ব্যবসার তথ্য সংরক্ষণ করা যায়নি।'),
       });
     } finally {
       setSavingKnowledge(false);
@@ -1593,29 +1395,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       knowledgeItems,
       nextVal,
       nextVal
-        ? t(
-            'Auto-Learn ON: Mirror Bot will automatically save useful new business answers.',
-            'অটো-লার্ন চালু: মিরর বট লাইভ চ্যাট থেকে প্রয়োজনীয় নতুন ডাটা নিজেই শিখে সেভ করবে।'
-          )
-        : t(
-            'Auto-Learn paused: Mirror Bot will strictly use your saved data only.',
-            'অটো-লার্ন বন্ধ: মিরর বট শুধু আপনার সেভ করা ডাটা থেকেই রিপ্লাই দেবে।'
-          )
+        ? t('Auto-Learn turned ON.', 'অটো-লার্ন চালু করা হয়েছে।')
+        : t('Auto-Learn turned OFF.', 'অটো-লার্ন বন্ধ করা হয়েছে।')
     );
   };
 
   const handleStructureFromData = async () => {
     if (!user || !auth.currentUser || structuringKnowledge) return;
-    if (!knowledgeText.trim()) {
-      setNotice({
-        type: 'error',
-        text: t(
-          'Paste your business data, prices, or FAQs in the box first.',
-          'আগে উপরের বক্সে আপনার ব্যবসার তথ্য, প্রাইস বা সাধারণ প্রশ্নগুলো পেস্ট করুন।'
-        ),
-      });
-      return;
-    }
+    if (!knowledgeText.trim()) return;
 
     setStructuringKnowledge(true);
     setNotice(null);
@@ -1641,8 +1428,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         throw new Error(
-          data?.error ||
-            t('Could not structure data right now.', 'এই মুহূর্তে ডাটা সাজানো যায়নি।')
+          data?.error || t('Could not organize data right now.', 'এই মুহূর্তে ডাটা সাজানো যায়নি।')
         );
       }
 
@@ -1661,15 +1447,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setNotice({
         type: 'success',
         text: isBangla
-          ? `আপনার ডাটা থেকে ${addedCount}টি লাইভ নলেজ কার্ড তৈরি ও ইন্টিগ্রেট হয়েছে!`
-          : `Extracted and integrated ${addedCount} live knowledge cards from your business data!`,
+          ? `আপনার তথ্য থেকে ${addedCount}টি আইটেম সাজিয়ে সেভ করা হয়েছে!`
+          : `Organized and saved ${addedCount} items from your business info!`,
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text:
-          err?.message ||
-          t('Could not extract knowledge cards.', 'নলেজ কার্ড তৈরি করা যায়নি।'),
+        text: err?.message || t('Could not organize items.', 'আইটেম তৈরি করা যায়নি।'),
       });
     } finally {
       setStructuringKnowledge(false);
@@ -1703,8 +1487,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         throw new Error(
-          data?.error ||
-            t('Could not generate new AI data right now.', 'এআই দিয়ে নতুন ডাটা তৈরি করা যায়নি।')
+          data?.error || t('Could not generate FAQs right now.', 'প্রশ্নোত্তর তৈরি করা যায়নি।')
         );
       }
 
@@ -1730,15 +1513,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setNotice({
         type: 'success',
         text: isBangla
-          ? `মিরর বট নিজে থেকে ${addedCount}টি নতুন লাইভ নলেজ ডাটা তৈরি করে ইন্টিগ্রেট করেছে!`
-          : `Mirror Bot generated and integrated ${addedCount} new live knowledge cards!`,
+          ? `${addedCount}টি নতুন প্রশ্নোত্তর তৈরি ও সেভ করা হয়েছে!`
+          : `Generated and saved ${addedCount} new FAQ items!`,
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text:
-          err?.message ||
-          t('Could not generate new knowledge cards.', 'নতুন নলেজ ডাটা তৈরি করা যায়নি।'),
+        text: err?.message || t('Could not generate FAQs.', 'নতুন প্রশ্নোত্তর তৈরি করা যায়নি।'),
       });
     } finally {
       setGeneratingKnowledge(false);
@@ -1753,10 +1534,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     if (!trimmedUrl) {
       setWebsiteImportStatus({
         type: 'error',
-        text: t(
-          'Please enter your business website URL (e.g. https://yourbusiness.com).',
-          'অনুগ্রহ করে আপনার ব্যবসার ওয়েবসাইট লিংক দিন (যেমন: https://yourbusiness.com)।'
-        ),
+        text: t('Please enter a website URL.', 'অনুগ্রহ করে ওয়েবসাইট লিংক দিন।'),
       });
       return;
     }
@@ -1780,8 +1558,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         throw new Error(
           data?.error ||
             t(
-              'Could not import website content. Please verify the URL is publicly accessible.',
-              'ওয়েবসাইটের তথ্য ইমপোর্ট করা যায়নি। লিংকটি সঠিকভাবে পাবলিকলি ওপেন হয় কি না চেক করুন।'
+              'Could not import website content. Please verify the URL.',
+              'ওয়েবসাইটের তথ্য ইমপোর্ট করা যায়নি। লিংকটি সঠিক আছে কি না দেখুন।'
             )
         );
       }
@@ -1789,7 +1567,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const nextWebsiteUrl = String(data.websiteUrl || trimmedUrl);
       const nextWebsiteText = String(data.websiteKnowledgeText || '');
       const nextImportedAt = String(data.websiteImportedAt || new Date().toISOString());
-      const nextPages = typeof data.websitePagesCrawled === 'number' ? data.websitePagesCrawled : 1;
+      const nextPages =
+        typeof data.websitePagesCrawled === 'number' ? data.websitePagesCrawled : 1;
       const nextItems: MirrorBotKnowledgeItem[] = Array.isArray(data.knowledgeItems)
         ? data.knowledgeItems
         : knowledgeItems;
@@ -1803,7 +1582,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setWebsiteImportedAt(nextImportedAt);
       setWebsitePagesCrawled(nextPages);
       setKnowledgeItems(nextItems);
-      setShowWebsitePreview(true);
 
       await saveMirrorBotKnowledgeToVault(user.uid, {
         knowledgeText,
@@ -1815,12 +1593,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         websitePagesCrawled: nextPages,
       });
 
-      // Offer extracted identity for explicit review — NEVER overwrite manual Business Identity automatically
       const ext = data.extractedIdentity;
       if (
         ext &&
         typeof ext === 'object' &&
-        (ext.businessName || ext.businessDescription || ext.businessCategory || ext.contactInformation)
+        (ext.businessName ||
+          ext.businessDescription ||
+          ext.businessCategory ||
+          ext.contactInformation)
       ) {
         setExtractedWebsiteIdentity({
           businessName: String(ext.businessName || '').trim(),
@@ -1834,20 +1614,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       }
 
       const msg = isBangla
-        ? `ওয়েবসাইট থেকে ${nextPages}টি পেজ অ্যানালাইসিস করে ${importedCardsCount}টি নলেজ কার্ড ইমপোর্ট হয়েছে! নিচে রিভিউ ও এডিট করতে পারবেন।`
-        : `Imported business knowledge from ${nextPages} page${nextPages === 1 ? '' : 's'} and saved ${importedCardsCount} structured website card${importedCardsCount === 1 ? '' : 's'}! You can review and edit it below.`;
+        ? `${nextPages}টি পেজ থেকে ${importedCardsCount}টি তথ্য ইমপোর্ট হয়েছে!`
+        : `Imported ${importedCardsCount} items from ${nextPages} page${nextPages === 1 ? '' : 's'}!`;
 
       setWebsiteImportStatus({ type: 'success', text: msg });
-      setNotice({ type: 'success', text: msg });
     } catch (err: any) {
       const errMsg =
-        err?.message ||
-        t(
-          'Unable to import website right now. Please try again.',
-          'এই মুহূর্তে ওয়েবসাইট ইমপোর্ট করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
-        );
+        err?.message || t('Unable to import website right now.', 'ওয়েবসাইট ইমপোর্ট করা যায়নি।');
       setWebsiteImportStatus({ type: 'error', text: errMsg });
-      setNotice({ type: 'error', text: errMsg });
     } finally {
       setImportingWebsite(false);
     }
@@ -1886,15 +1660,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setWebsiteKnowledgeDirty(false);
       setWebsiteImportStatus({
         type: 'success',
-        text: t(
-          'Edited website knowledge saved and synced live!',
-          'এডিট করা ওয়েবসাইট নলেজ সংরক্ষণ ও লাইভ সিঙ্ক হয়েছে!'
-        ),
+        text: t('Website text saved!', 'ওয়েবসাইটের তথ্য সেভ হয়েছে!'),
       });
     } catch {
       setWebsiteImportStatus({
         type: 'error',
-        text: t('Could not save edited website knowledge.', 'এডিট করা ওয়েবসাইট নলেজ সেভ করা যায়নি।'),
+        text: t('Could not save website text.', 'ওয়েবসাইটের তথ্য সেভ করা যায়নি।'),
       });
     } finally {
       setSavingWebsiteKnowledge(false);
@@ -1976,21 +1747,16 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         }
       }
 
+      setBusinessDirty(false);
       setExtractedWebsiteIdentity(null);
       setWebsiteImportStatus({
         type: 'success',
-        text: t(
-          'Extracted website details applied to your Business Identity!',
-          'ওয়েবসাইট থেকে পাওয়া তথ্য আপনার বিজনেস আইডেন্টিটিতে যুক্ত হয়েছে!'
-        ),
+        text: t('Applied to your Business Identity!', 'ব্যবসার পরিচয়ে যুক্ত হয়েছে!'),
       });
     } catch {
       setWebsiteImportStatus({
         type: 'error',
-        text: t(
-          'Could not apply extracted identity right now.',
-          'তথ্যগুলো বিজনেস আইডেন্টিটিতে যুক্ত করা যায়নি।'
-        ),
+        text: t('Could not apply extracted identity.', 'তথ্যগুলো যুক্ত করা যায়নি।'),
       });
     } finally {
       setApplyingWebsiteIdentity(false);
@@ -2020,7 +1786,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setWebsiteImportedAt('');
       setWebsitePagesCrawled(0);
       setExtractedWebsiteIdentity(null);
-      setShowWebsitePreview(false);
       setKnowledgeItems(nextItems);
 
       await saveMirrorBotKnowledgeToVault(user.uid, {
@@ -2035,15 +1800,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
       setWebsiteImportStatus({
         type: 'success',
-        text: t(
-          'Imported website knowledge removed. Your manual business data remains intact.',
-          'ইমপোর্ট করা ওয়েবসাইটের তথ্য মুছে ফেলা হয়েছে। আপনার ম্যানুয়াল ডাটা অক্ষুণ্ণ রয়েছে।'
-        ),
+        text: t('Imported website removed.', 'ইমপোর্ট করা ওয়েবসাইট মুছে ফেলা হয়েছে।'),
       });
     } catch {
       setWebsiteImportStatus({
         type: 'error',
-        text: t('Could not remove website knowledge.', 'ওয়েবসাইটের তথ্য মুছে ফেলা যায়নি।'),
+        text: t('Could not remove website data.', 'ওয়েবসাইটের তথ্য মুছে ফেলা যায়নি।'),
       });
     } finally {
       setClearingWebsite(false);
@@ -2076,7 +1838,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       knowledgeText,
       nextItems,
       autoLearnKnowledge,
-      t('New live knowledge card added!', 'নতুন লাইভ নলেজ কার্ড যোগ করা হয়েছে!')
+      t('Item added!', 'নতুন আইটেম যোগ করা হয়েছে!')
     );
   };
 
@@ -2144,7 +1906,6 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const data = await res.json().catch(() => null);
       if (Array.isArray(data?.logs)) setReplyLogs(data.logs);
       if (Array.isArray(data?.recipients)) setRecipients(data.recipients);
-      if (data?.summary) setReplySummary(data.summary);
 
       if (data?.newlyLearnedItem && Array.isArray(data?.knowledgeItems)) {
         setKnowledgeItems(data.knowledgeItems);
@@ -2160,35 +1921,21 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           type: 'error',
           text:
             data?.error ||
-            t(
-              'Could not generate auto-reply right now. Please try again.',
-              'এই মুহূর্তে অটো-রিপ্লাই তৈরি করা যায়নি। আবার চেষ্টা করুন।'
-            ),
+            t('Could not run test reply right now.', 'এই মুহূর্তে টেস্ট রিপ্লাই তৈরি করা যায়নি।'),
         });
       } else {
         setTestMessage('');
-        setActiveActivityTab('recent');
+        setActiveActivitySubTab('recent');
         setChannelFilter('all');
         setNotice({
           type: 'success',
-          text: data?.newlyLearnedItem
-            ? t(
-                'Auto-reply sent and Mirror Bot auto-learned a new knowledge card!',
-                'অটো-রিপ্লাই তৈরি হয়েছে এবং মিরর বট নতুন একটি নলেজ ডাটা নিজেই শিখে সেভ করেছে!'
-              )
-            : t(
-                'Auto-reply generated from your live data and recorded below!',
-                'আপনার লাইভ ডাটা থেকে অটো-রিপ্লাই তৈরি হয়েছে এবং নিচে রেকর্ড করা হয়েছে!'
-              ),
+          text: t('Test reply recorded in history!', 'টেস্ট রিপ্লাই হিস্ট্রিতে রেকর্ড করা হয়েছে!'),
         });
       }
     } catch {
       setNotice({
         type: 'error',
-        text: t(
-          'Network error while testing auto-reply.',
-          'অটো-রিপ্লাই টেস্ট করার সময় নেটওয়ার্ক সমস্যা হয়েছে।'
-        ),
+        text: t('Network error while testing reply.', 'টেস্ট করার সময় নেটওয়ার্ক সমস্যা হয়েছে।'),
       });
     } finally {
       setTestingReply(false);
@@ -2210,11 +1957,10 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (res.ok && data?.success) {
         setReplyLogs(Array.isArray(data.logs) ? data.logs : []);
         setRecipients(Array.isArray(data.recipients) ? data.recipients : []);
-        setReplySummary(data.summary || EMPTY_REPLY_SUMMARY);
         setConfirmingClear(false);
         setNotice({
           type: 'success',
-          text: t('Auto-reply history cleared.', 'অটো-রিপ্লাই হিস্ট্রি মুছে ফেলা হয়েছে।'),
+          text: t('Reply history cleared.', 'রিপ্লাই হিস্ট্রি মুছে ফেলা হয়েছে।'),
         });
       }
     } catch {
@@ -2227,97 +1973,83 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Unauthenticated gate
+  // Unauthenticated clean gate
   if (!user) {
     return (
       <div className="min-h-[75vh] bg-[#0B0D0C] text-[#F5F7F2] px-4 py-12 sm:px-6 lg:px-8 flex items-center justify-center">
-        <div className="w-full max-w-lg rounded-2xl border border-white/[0.1] bg-[#121614] p-6 sm:p-8 space-y-6">
+        <div className="w-full max-w-md rounded-xl border border-white/[0.09] bg-[#121614] p-6 sm:p-7 space-y-5">
           <button
             type="button"
             onClick={onNavigateHome}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1AAA2] transition-colors hover:text-[#B7F34A] cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs text-[#9AA49C] hover:text-[#B7F34A] transition-colors cursor-pointer"
           >
-            <ArrowLeft size={14} />
+            <ArrowLeft size={13} />
             <span>{t('Back to MirrorBook', 'মিরর বুকে ফিরে যান')}</span>
           </button>
 
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#B7F34A]/35 bg-[#0B0D0C] p-1.5 shrink-0">
-              <img
-                src="/mirrorbot-icon.png"
-                alt="Mirror Bot"
-                width={48}
-                height={48}
-                loading="eager"
-                decoding="async"
-                className="h-full w-full object-contain"
-              />
-            </div>
+          <div className="flex items-center gap-3">
+            <img
+              src="/mirrorbot-icon.png"
+              alt="Mirror Bot"
+              width={40}
+              height={40}
+              loading="eager"
+              decoding="async"
+              className="h-10 w-10 rounded-lg border border-white/[0.1] bg-[#0B0D0C] p-1 object-contain shrink-0"
+            />
             <div>
-              <h1 className="font-display text-2xl font-bold text-[#F5F7F2]">
+              <h1 className="font-display text-xl font-bold text-[#F5F7F2]">
                 {t('Mirror Bot', 'মিরর বট')}
               </h1>
-              <p className="text-xs text-[#B7F34A] font-medium">
-                {t(
-                  'AI Automation for Business Owners',
-                  'ব্যবসা মালিকদের জন্য এআই অটোমেশন'
-                )}
+              <p className="text-xs text-[#9AA49C]">
+                {t('24/7 AI Auto-Reply for Business', 'ব্যবসার জন্য ২৪/৭ এআই অটো-রিপ্লাই')}
               </p>
             </div>
           </div>
 
           <p className="text-sm text-[#D4DBD5] leading-relaxed">
             {t(
-              'Create your MirrorBook account to unlock Mirror Bot in your personal Vault. Once added, connect your Facebook Page & WhatsApp in one click and feed your business data—your AI bot replies automatically 24/7.',
-              'আপনার ব্যক্তিগত ভল্টে মিরর বট যোগ করতে মিরর বুক অ্যাকাউন্ট তৈরি করুন। অ্যাকাউন্ট করার পর ১ ক্লিকে ফেসবুক বা হোয়াটসঅ্যাপ কানেক্ট করুন এবং ব্যবসার ডাটা দিন—আপনার এআই বট ২৪/৭ অটোমেটিক রিপ্লাই দেবে।'
+              'Sign in to connect your Facebook Page & WhatsApp, add your business info, and let Mirror Bot reply to customers automatically.',
+              'সাইন ইন করে আপনার ফেসবুক পেজ ও হোয়াটসঅ্যাপ কানেক্ট করুন, ব্যবসার তথ্য দিন এবং কাস্টমারদের ২৪/৭ অটোমেটিক রিপ্লাই চালু করুন।'
             )}
           </p>
 
-          <ul className="space-y-2 text-xs text-[#A1AAA2]">
+          <ul className="space-y-2 text-xs text-[#9AA49C]">
             <li className="flex items-center gap-2">
-              <CheckCircle2 size={14} className="text-[#B7F34A] shrink-0" />
+              <CheckCircle2 size={13} className="text-[#B7F34A] shrink-0" />
               <span>
-                {t(
-                  'One-click Facebook Page, Messenger & WhatsApp login (1 page per account)',
-                  '১-ক্লিকে ফেসবুক পেজ, মেসেঞ্জার ও হোয়াটসঅ্যাপ লগইন (প্রতি অ্যাকাউন্টে ১টি পেজ)'
-                )}
+                {t('One-click Facebook, Messenger & WhatsApp connect', '১-ক্লিকে ফেসবুক, মেসেঞ্জার ও হোয়াটসঅ্যাপ কানেক্ট')}
               </span>
             </li>
             <li className="flex items-center gap-2">
-              <Database size={14} className="text-[#B7F34A] shrink-0" />
+              <Database size={13} className="text-[#B7F34A] shrink-0" />
               <span>
-                {t(
-                  'Live Business Data integration + AI auto-generated knowledge base',
-                  'সরাসরি ব্যবসার ডাটা ইন্টিগ্রেশন এবং এআই দিয়ে অটো-জেনারেটেড নলেজ'
-                )}
+                {t('Replies directly from your prices, FAQs & website', 'আপনার দাম, তথ্য ও ওয়েবসাইট থেকে সঠিক উত্তর')}
               </span>
             </li>
             <li className="flex items-center gap-2">
-              <ShieldCheck size={14} className="text-[#B7F34A] shrink-0" />
+              <ShieldCheck size={13} className="text-[#B7F34A] shrink-0" />
               <span>
-                {t(
-                  'Full overview of replies, contacts, and settings inside your Vault',
-                  'আপনার ভল্ট থেকেই সব রিপ্লাই, কাস্টমার ও সেটিংসের ফুল ওভারভিউ'
-                )}
+                {t('Private per-business workspace', 'প্রতিটি ব্যবসার জন্য আলাদা নিরাপদ ওয়ার্কস্পেস')}
               </span>
             </li>
           </ul>
 
-          <div className="space-y-2.5 pt-2">
+          <div className="space-y-2 pt-1">
             <button
               type="button"
               onClick={onRequireSignUp}
-              className="w-full min-h-[46px] rounded-xl glossy-btn py-3 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[44px] rounded-lg glossy-btn py-2.5 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <UserPlus size={15} />
-              <span>{t('Create Account & Add to Vault', 'অ্যাকাউন্ট তৈরি করে ভল্টে যোগ করুন')}</span>
+              <UserPlus size={14} />
+              <span>{t('Create Account', 'অ্যাকাউন্ট তৈরি করুন')}</span>
             </button>
             <button
               type="button"
               onClick={onRequireSignIn}
-              className="w-full min-h-[44px] rounded-xl border border-white/[0.12] bg-[#0B0D0C] py-2.5 text-xs font-semibold text-[#D4DBD5] hover:border-[#B7F34A]/50 hover:text-[#F5F7F2] transition-colors cursor-pointer"
+              className="w-full min-h-[42px] rounded-lg border border-white/[0.12] bg-[#0B0D0C] py-2 text-xs font-medium text-[#D4DBD5] hover:border-white/[0.25] hover:text-[#F5F7F2] transition-colors cursor-pointer"
             >
-              {t('Already have an account? Sign In', 'আগে থেকেই অ্যাকাউন্ট আছে? সাইন ইন করুন')}
+              {t('Sign In', 'সাইন ইন করুন')}
             </button>
           </div>
         </div>
@@ -2325,16 +2057,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     );
   }
 
-  // Merge Firestore Vault state (source of truth for business identity) & live backend channel status
+  // Derived live identity & channel status
   const savedBusinessIdentity = sanitizeVaultBusinessIdentity(
     vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
     {
       businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
       botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
-      websiteUrl: importedWebsiteUrl || vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
+      websiteUrl:
+        importedWebsiteUrl || vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
     }
   );
-  const liveBusinessIdentity: MirrorBotBusinessIdentity = isEditingBusiness
+
+  const liveBusinessIdentity: MirrorBotBusinessIdentity = businessDirty
     ? sanitizeVaultBusinessIdentity({
         businessName: editBusinessName || savedBusinessIdentity.businessName,
         businessDescription: editBusinessDescription,
@@ -2348,8 +2082,9 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
   const activeBusinessName = liveBusinessIdentity.businessName || 'My Business';
   const activeBotName = liveBusinessIdentity.botName || 'AI Assistant';
-  const activeWorkPoints =
-    vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
+  const activeWorkPoints = businessDirty
+    ? editWorkPoints.map((p) => p.trim()).filter(Boolean)
+    : vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
       ? vaultWorkspace.workPoints
       : backendWorkspace?.workPoints || [];
   const autoReplyEnabled =
@@ -2359,13 +2094,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     backendWorkspace?.facebookPage.connected || vaultWorkspace?.facebookPageConnected
   );
   const fbLabel =
-    backendWorkspace?.facebookPage.pageName || vaultWorkspace?.facebookPageName || 'Connected Page';
+    backendWorkspace?.facebookPage.pageName ||
+    vaultWorkspace?.facebookPageName ||
+    t('Facebook Page', 'ফেসবুক পেজ');
 
   const msgConnected = Boolean(
     backendWorkspace?.messenger.connected || vaultWorkspace?.messengerConnected
   );
-  const msgLabel =
-    backendWorkspace?.messenger.pageName || vaultWorkspace?.facebookPageName || 'Connected Inbox';
 
   const waConnected = Boolean(
     backendWorkspace?.whatsapp.connected || vaultWorkspace?.whatsappConnected
@@ -2374,2077 +2109,262 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     backendWorkspace?.whatsapp.displayPhone ||
     backendWorkspace?.whatsapp.verifiedName ||
     vaultWorkspace?.whatsappDisplayPhone ||
-    'Connected WhatsApp';
-
-  const connectedChannelsCount =
-    (fbConnected ? 1 : 0) + (msgConnected ? 1 : 0) + (waConnected ? 1 : 0);
-
-  const channelCards: Array<{
-    key: MetaChannel;
-    name: string;
-    capability: string;
-    connected: boolean;
-    connectedLabel: string;
-    ctaLabel: string;
-    icon: React.ReactNode;
-    accentClass: string;
-  }> = [
-    {
-      key: 'facebook',
-      name: t('Facebook Page', 'ফেসবুক পেজ'),
-      capability: t(
-        'Auto-replies to post comments & commented photos',
-        'পোস্টের কমেন্ট ও কমেন্টের ছবি দেখে অটো-রিপ্লাই দেয়'
-      ),
-      connected: fbConnected,
-      connectedLabel: fbLabel,
-      ctaLabel: t('Login with Facebook', 'ফেসবুকে লগইন করুন'),
-      icon: <Facebook size={18} />,
-      accentClass: 'text-[#60A5FA] bg-[#60A5FA]/10 border-[#60A5FA]/25',
-    },
-    {
-      key: 'messenger',
-      name: t('Messenger', 'মেসেঞ্জার'),
-      capability: t(
-        'Auto-replies to inbox messages & product photos',
-        'ইনবক্স মেসেজ ও পণ্যের ছবি দেখে অটো-রিপ্লাই দেয়'
-      ),
-      connected: msgConnected,
-      connectedLabel: msgLabel,
-      ctaLabel: t('Connect Messenger', 'মেসেঞ্জার কানেক্ট করুন'),
-      icon: <MessageSquare size={18} />,
-      accentClass: 'text-[#A78BFA] bg-[#A78BFA]/10 border-[#A78BFA]/25',
-    },
-    {
-      key: 'whatsapp',
-      name: t('WhatsApp', 'হোয়াটসঅ্যাপ'),
-      capability: t(
-        'Auto-replies to WhatsApp chats & product photos',
-        'হোয়াটসঅ্যাপ চ্যাট ও পণ্যের ছবি দেখে অটো-রিপ্লাই দেয়'
-      ),
-      connected: waConnected,
-      connectedLabel: waLabel,
-      ctaLabel: t('Connect WhatsApp', 'হোয়াটসঅ্যাপ কানেক্ট করুন'),
-      icon: <MessageCircle size={18} />,
-      accentClass: 'text-[#4ADE80] bg-[#4ADE80]/10 border-[#4ADE80]/25',
-    },
-  ];
-
-  const getCategoryLabel = (cat: MirrorBotKnowledgeCategory) => {
-    switch (cat) {
-      case 'product':
-        return t('Product / Price', 'পণ্য / দাম');
-      case 'faq':
-        return t('FAQ', 'সাধারণ প্রশ্ন');
-      case 'policy':
-        return t('Policy / Delivery', 'পলিসি / ডেলিভারি');
-      case 'offer':
-        return t('Offer', 'অফার');
-      default:
-        return t('General', 'সাধারণ তথ্য');
-    }
-  };
-
-  const getSourceMeta = (src: MirrorBotKnowledgeSource) => {
-    switch (src) {
-      case 'website_import':
-        return {
-          label: t('Website Import', 'ওয়েবসাইট ইমপোর্ট'),
-          cls: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-300',
-        };
-      case 'ai_generated':
-        return {
-          label: t('AI Generated', 'এআই জেনারেটেড'),
-          cls: 'border-[#A78BFA]/35 bg-[#A78BFA]/10 text-[#C4B5FD]',
-        };
-      case 'ai_structured':
-        return {
-          label: t('Structured', 'ডাটা থেকে সাজানো'),
-          cls: 'border-[#60A5FA]/35 bg-[#60A5FA]/10 text-[#93C5FD]',
-        };
-      case 'auto_learned':
-        return {
-          label: t('Auto-Learned', 'অটো-লার্নড'),
-          cls: 'border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]',
-        };
-      default:
-        return {
-          label: t('Your Data', 'আপনার ডাটা'),
-          cls: 'border-white/[0.12] bg-white/[0.04] text-[#D4DBD5]',
-        };
-    }
-  };
+    t('WhatsApp', 'হোয়াটসঅ্যাপ');
 
   const innerContent = (
-    <div className={embeddedInVault ? 'space-y-6' : 'mx-auto max-w-5xl space-y-6'}>
-      {/* Studio Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.09] pb-5">
-        <div className="space-y-2">
-          {!embeddedInVault && (
-            <button
-              type="button"
-              onClick={onNavigateHome}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1AAA2] transition-colors hover:text-[#B7F34A] cursor-pointer"
-            >
-              <ArrowLeft size={14} />
-              <span>{t('Back to MirrorBook', 'মিরর বুকে ফিরে যান')}</span>
-            </button>
-          )}
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#B7F34A]/30 bg-[#121614] p-1.5 shrink-0">
-              <img
-                src="/mirrorbot-icon.png"
-                alt="Mirror Bot"
-                width={44}
-                height={44}
-                loading="eager"
-                decoding="async"
-                className="h-full w-full object-contain"
-              />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#F5F7F2]">
-                  {t('Mirror Bot Studio', 'মিরর বট স্টুডিও')}
-                </h1>
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#B7F34A]/30 bg-[#B7F34A]/10 px-2 py-0.5 text-[10px] font-bold text-[#B7F34A]">
-                  <ShieldCheck size={11} />
-                  <span>{t('Full Overview', 'ফুল ওভারভিউ')}</span>
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-[#A1AAA2]">
-                {t(
-                  'Manage business info, connect channels, integrate live business data, and monitor every auto-reply in one place.',
-                  'ব্যবসার তথ্য, চ্যানেল কানেকশন, লাইভ ডাটা ইন্টিগ্রেশন এবং সব অটো-রিপ্লাই এক জায়গা থেকেই নিয়ন্ত্রণ করুন।'
-                )}
-              </p>
-            </div>
-          </div>
-        </div>
+    <div className="space-y-4">
+      {/* 1. Compact Header + Inline Channel Status + Single-Line Tabs */}
+      <MirrorBotOverview
+        embeddedInVault={embeddedInVault}
+        onNavigateHome={onNavigateHome}
+        businessName={activeBusinessName}
+        botName={activeBotName}
+        autoReplyEnabled={autoReplyEnabled}
+        togglingAutoReply={togglingAutoReply}
+        onToggleAutoReply={handleToggleAutoReply}
+        fbConnected={fbConnected}
+        fbLabel={fbLabel}
+        msgConnected={msgConnected}
+        waConnected={waConnected}
+        waLabel={waLabel}
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        repliesCount={replyLogs.length}
+        isOwnerAdmin={isOwnerAdmin}
+      />
 
-        <button
-          type="button"
-          onClick={handleToggleAutoReply}
-          disabled={togglingAutoReply}
-          className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-colors cursor-pointer ${
-            autoReplyEnabled
-              ? 'border-[#B7F34A]/45 bg-[#B7F34A]/15 text-[#B7F34A]'
-              : 'border-white/[0.12] bg-[#121614] text-[#A1AAA2]'
-          }`}
-        >
-          <Power size={14} />
-          <span>
-            {t('Auto-Reply', 'অটো-রিপ্লাই')}: {autoReplyEnabled ? t('ON', 'চালু') : t('OFF', 'বন্ধ')}
-          </span>
-        </button>
-      </div>
-
-      {/* Studio KPI Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-white/[0.08] bg-[#121614] px-4 py-3">
-          <span className="text-[11px] text-[#707A72] block">
-            {t('Live Channels', 'লাইভ চ্যানেল')}
-          </span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-display text-xl font-bold text-[#F5F7F2] tabular-nums">
-              {connectedChannelsCount}/3
-            </span>
-            <span className="text-[10px] font-semibold text-[#B7F34A]">
-              {connectedChannelsCount > 0 ? t('Active', 'সক্রিয়') : t('Ready', 'প্রস্তুত')}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-white/[0.08] bg-[#121614] px-4 py-3">
-          <span className="text-[11px] text-[#707A72] block">
-            {t('Integrated Data Cards', 'ইন্টিগ্রেটেড ডাটা কার্ড')}
-          </span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-display text-xl font-bold text-[#B7F34A] tabular-nums">
-              {knowledgeItems.length}
-            </span>
-            <span className="text-[10px] text-[#A1AAA2]">
-              {knowledgeText.trim() ? t('+ Raw Notes', '+ নোট যুক্ত') : t('Live Brain', 'লাইভ ডাটা')}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-white/[0.08] bg-[#121614] px-4 py-3">
-          <span className="text-[11px] text-[#707A72] block">
-            {t('Total Auto-Replies', 'মোট অটো-রিপ্লাই')}
-          </span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-display text-xl font-bold text-[#F5F7F2] tabular-nums">
-              {replySummary.totalReplies}
-            </span>
-            <span className="text-[10px] text-[#B7F34A]">
-              {replySummary.sentCount} {t('sent', 'সফল')}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-white/[0.08] bg-[#121614] px-4 py-3">
-          <span className="text-[11px] text-[#707A72] block">
-            {t('People Replied To', 'কাস্টমার রিপ্লাই')}
-          </span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-display text-xl font-bold text-[#F5F7F2] tabular-nums">
-              {replySummary.uniqueRecipients}
-            </span>
-            <span className="text-[10px] text-[#A1AAA2]">
-              {t('Contacts', 'জন')}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Status Feedback Banner */}
+      {/* Dismissible Status Notice */}
       {notice && (
         <div
-          className={`flex items-start justify-between gap-2.5 rounded-xl border px-4 py-3 text-xs ${
-            notice.type === 'error'
-              ? 'border-red-500/40 bg-red-950/35 text-red-200'
-              : 'border-[#B7F34A]/40 bg-[#B7F34A]/10 text-[#E5F9C2]'
+          role="status"
+          className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
+            notice.type === 'success'
+              ? 'border-[#B7F34A]/30 bg-[#B7F34A]/[0.07] text-[#D9F99D]'
+              : 'border-red-500/35 bg-red-500/[0.08] text-red-200'
           }`}
         >
-          <div className="flex items-start gap-2.5">
-            {notice.type === 'error' ? (
-              <AlertCircle size={15} className="mt-0.5 shrink-0 text-red-400" />
+          <div className="flex items-start gap-2 min-w-0">
+            {notice.type === 'success' ? (
+              <CheckCircle2 size={14} className="text-[#B7F34A] shrink-0 mt-0.5" />
             ) : (
-              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-[#B7F34A]" />
+              <AlertCircle size={14} className="text-red-400 shrink-0 mt-0.5" />
             )}
             <span className="leading-relaxed">{notice.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-[#A1AAA2] hover:text-[#F5F7F2] shrink-0 cursor-pointer"
-            aria-label="Close notice"
+            className="text-current opacity-70 hover:opacity-100 shrink-0 cursor-pointer"
+            aria-label="Dismiss"
           >
             <X size={14} />
           </button>
         </div>
       )}
 
-      {/* Owner-Only Meta Setup Checklist */}
-      {isOwnerAdmin && metaOAuthConfigured === false && (
-        <div className="rounded-2xl border border-amber-400/35 bg-amber-500/[0.06] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-amber-300">
-              <Wrench size={16} />
-              <h2 className="font-display text-sm sm:text-base font-bold">
-                {t(
-                  'Owner Setup Required: Activate 1-Click Meta Login',
-                  'ওনার সেটআপ: ১-ক্লিক মেটা লগইন চালু করুন'
-                )}
-              </h2>
-            </div>
-            <span className="rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300">
-              {t('Admin Only', 'শুধুমাত্র অ্যাডমিন')}
-            </span>
-          </div>
-
-          <p className="text-xs text-[#D4DBD5] leading-relaxed">
-            {t(
-              'Add META_APP_ID, META_APP_SECRET, and META_WEBHOOK_VERIFY_TOKEN in your server Environment Variables (AI Studio Secrets / Vercel), and paste these two URLs inside Meta for Developers so all business customers can connect with 1 click:',
-              'আপনার সার্ভার এনভায়রনমেন্ট ভেরিয়েবলে (AI Studio Secrets / Vercel) META_APP_ID, META_APP_SECRET এবং META_WEBHOOK_VERIFY_TOKEN সেট করুন এবং Meta for Developers-এ নিচের দুটি URL বসান:'
-            )}
-          </p>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-3 space-y-1.5">
-              <span className="text-[11px] font-semibold text-[#B7F34A] block">
-                Valid OAuth Redirect URI
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 truncate text-[11px] font-mono text-[#F5F7F2]">
-                  {callbackUrl}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => handleCopySetupUrl(callbackUrl, 'cb')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#171C19] px-2.5 py-1 text-[11px] font-semibold text-[#F5F7F2] hover:border-[#B7F34A]/50 cursor-pointer shrink-0"
-                >
-                  {copiedUrlKey === 'cb' ? (
-                    <Check size={12} className="text-[#B7F34A]" />
-                  ) : (
-                    <Copy size={12} />
-                  )}
-                  <span>{copiedUrlKey === 'cb' ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-3 space-y-1.5">
-              <span className="text-[11px] font-semibold text-[#B7F34A] block">
-                Webhook Callback URL
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 truncate text-[11px] font-mono text-[#F5F7F2]">
-                  {webhookUrl}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => handleCopySetupUrl(webhookUrl, 'wh')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#171C19] px-2.5 py-1 text-[11px] font-semibold text-[#F5F7F2] hover:border-[#B7F34A]/50 cursor-pointer shrink-0"
-                >
-                  {copiedUrlKey === 'wh' ? (
-                    <Check size={12} className="text-[#B7F34A]" />
-                  ) : (
-                    <Copy size={12} />
-                  )}
-                  <span>{copiedUrlKey === 'wh' ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* 2. Single Focused Active View */}
+      {activeTab === 'channels' && (
+        <MirrorBotConnectionPanel
+          fbConnected={fbConnected}
+          fbLabel={fbLabel}
+          msgConnected={msgConnected}
+          waConnected={waConnected}
+          waLabel={waLabel}
+          loadingStatus={loadingStatus}
+          connectingChannel={connectingChannel}
+          pendingSelection={pendingSelection}
+          onCancelSelection={() => setPendingSelection(null)}
+          onConnectChannel={handleConnectChannel}
+          onDisconnect={handleDisconnect}
+          onSelectPage={handleSelectPage}
+          onSelectWhatsApp={handleSelectWhatsApp}
+          showDirectWaForm={showDirectWaForm}
+          onToggleDirectWaForm={() => setShowDirectWaForm((prev) => !prev)}
+          directWaPhoneId={directWaPhoneId}
+          onChangeDirectWaPhoneId={setDirectWaPhoneId}
+          directWaToken={directWaToken}
+          onChangeDirectWaToken={setDirectWaToken}
+          directWaWabaId={directWaWabaId}
+          onChangeDirectWaWabaId={setDirectWaWabaId}
+          savingDirectWa={savingDirectWa}
+          onSubmitDirectWa={handleConnectWhatsAppDirect}
+          isOwnerAdmin={isOwnerAdmin}
+          envWhatsAppConfigured={envWhatsAppConfigured}
+          envWhatsAppPhoneId={envWhatsAppPhoneId}
+          syncingEnvWa={syncingEnvWa}
+          onConnectWhatsAppEnv={handleConnectWhatsAppEnv}
+        />
       )}
 
-      {/* Multi-Account Picker with Duplicate Page / 1-Page-Per-Account Enforcement */}
-      {pendingSelection && (
-        <div className="rounded-2xl border border-[#B7F34A]/45 bg-[#121614] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-base font-bold text-[#F5F7F2]">
-                {t('Select 1 account to connect', 'কানেক্ট করার জন্য ১টি অ্যাকাউন্ট নির্বাচন করুন')}
-              </h2>
-              <p className="text-[11px] text-[#A1AAA2]">
-                {t(
-                  'Each Google/MirrorBook account can connect 1 Facebook Page and 1 WhatsApp number. Pages already connected elsewhere are locked.',
-                  'প্রতিটি জিমেইল অ্যাকাউন্টে ১টি ফেসবুক পেজ ও ১টি হোয়াটসঅ্যাপ নম্বর কানেক্ট করা যাবে। আগে থেকে অন্য অ্যাকাউন্টে কানেক্ট থাকা পেজ লক থাকবে।'
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPendingSelection(null)}
-              className="text-xs text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-            >
-              {t('Cancel', 'বাতিল')}
-            </button>
-          </div>
-
-          {pendingSelection.channel === 'whatsapp' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {pendingSelection.whatsappNumbers.map((wa) => {
-                const locked = Boolean(wa.alreadyConnectedToOther);
-                return (
-                  <button
-                    key={wa.phoneNumberId}
-                    type="button"
-                    disabled={locked}
-                    onClick={() => !locked && handleSelectWhatsApp(wa.phoneNumberId)}
-                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                      locked
-                        ? 'border-red-500/35 bg-red-950/20 opacity-80 cursor-not-allowed'
-                        : 'border-white/[0.1] bg-[#0B0D0C] hover:border-[#B7F34A] cursor-pointer'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#F5F7F2] truncate">
-                        {wa.verifiedName}
-                      </p>
-                      <p className="text-xs text-[#A1AAA2] font-mono">{wa.displayPhone}</p>
-                      {locked && (
-                        <p className="text-[11px] text-red-300 mt-1">
-                          {t(
-                            'Already connected to another Mirror Bot account. Try another number.',
-                            'এই নম্বরটি ইতিমধ্যে অন্য অ্যাকাউন্টে কানেক্ট আছে। অন্য নম্বর চেষ্টা করুন।'
-                          )}
-                        </p>
-                      )}
-                    </div>
-                    {locked ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-950/40 px-2 py-1 text-[10px] font-bold text-red-300 shrink-0">
-                        <Lock size={10} />
-                        <span>{t('In Use', 'কানেক্ট আছে')}</span>
-                      </span>
-                    ) : (
-                      <span className="text-xs font-bold text-[#B7F34A] shrink-0">
-                        {wa.alreadyConnectedToSelf
-                          ? t('Reconnect', 'রিকানেক্ট')
-                          : t('Connect', 'কানেক্ট')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {pendingSelection.pages.map((page) => {
-                const locked = Boolean(page.alreadyConnectedToOther);
-                return (
-                  <button
-                    key={page.id}
-                    type="button"
-                    disabled={locked}
-                    onClick={() => !locked && handleSelectPage(page.id)}
-                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                      locked
-                        ? 'border-red-500/35 bg-red-950/20 opacity-80 cursor-not-allowed'
-                        : 'border-white/[0.1] bg-[#0B0D0C] hover:border-[#B7F34A] cursor-pointer'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#F5F7F2] truncate">{page.name}</p>
-                      {page.category && (
-                        <p className="text-xs text-[#A1AAA2] truncate">{page.category}</p>
-                      )}
-                      {locked && (
-                        <p className="text-[11px] text-red-300 mt-1">
-                          {t(
-                            'Already connected to another Mirror Bot account. Try another page.',
-                            'এই পেজটি ইতিমধ্যে অন্য অ্যাকাউন্টে কানেক্ট আছে। এটি দিয়ে সম্ভব নয় — অন্য পেজ চেষ্টা করুন।'
-                          )}
-                        </p>
-                      )}
-                    </div>
-                    {locked ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-950/40 px-2 py-1 text-[10px] font-bold text-red-300 shrink-0">
-                        <Lock size={10} />
-                        <span>{t('In Use', 'কানেক্ট আছে')}</span>
-                      </span>
-                    ) : (
-                      <span className="text-xs font-bold text-[#B7F34A] shrink-0">
-                        {page.alreadyConnectedToSelf
-                          ? t('Reconnect', 'রিকানেক্ট')
-                          : t('Connect', 'কানেক্ট')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Main 2-Column Workspace: Business Info (Inline Editable) + Connect Channels */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Custom Business & AI Assistant Identity (Inline View & Edit) */}
-        <div className="lg:col-span-5 rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <img
-                src="/mirrorbot-icon.png"
-                alt="Mirror Bot"
-                width={24}
-                height={24}
-                loading="eager"
-                decoding="async"
-                className="h-6 w-6 rounded-md object-contain shrink-0"
-              />
-              <h2 className="font-display text-lg font-bold text-[#F5F7F2]">
-                {t('Business Identity', 'বিজনেস আইডেন্টিটি')}
-              </h2>
-            </div>
-            <span className="text-[11px] font-medium text-[#B7F34A]">
-              {t('Vault Synced', 'ভল্টে সিঙ্কড')}
-            </span>
-          </div>
-
-          {!isEditingBusiness ? (
-            <>
-              <div className="space-y-2.5">
-                <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
-                  <span className="block text-[11px] text-[#707A72]">
-                    {t('Business Name', 'ব্যবসার নাম')}
-                  </span>
-                  <p className="text-sm font-semibold text-[#F5F7F2] mt-0.5 break-words">
-                    {activeBusinessName}
-                  </p>
-                  {savedBusinessIdentity.businessCategory && (
-                    <p className="text-[11px] text-[#A1AAA2] mt-0.5">
-                      {savedBusinessIdentity.businessCategory}
-                    </p>
-                  )}
-                </div>
-
-                {savedBusinessIdentity.businessDescription && (
-                  <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
-                    <span className="block text-[11px] text-[#707A72]">
-                      {t('Business Description', 'ব্যবসার বিবরণ')}
-                    </span>
-                    <p className="text-xs text-[#D4DBD5] mt-0.5 leading-relaxed whitespace-pre-wrap break-words">
-                      {savedBusinessIdentity.businessDescription}
-                    </p>
-                  </div>
-                )}
-
-                <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
-                  <span className="block text-[11px] text-[#707A72]">
-                    {t('AI Assistant Name', 'এআই অ্যাসিস্ট্যান্টের নাম')}
-                  </span>
-                  <p className="text-sm font-semibold text-[#B7F34A] mt-0.5 break-words">
-                    {activeBotName}
-                  </p>
-                  {savedBusinessIdentity.botDescription && (
-                    <p className="text-[11px] text-[#A1AAA2] mt-1 leading-relaxed break-words">
-                      {savedBusinessIdentity.botDescription}
-                    </p>
-                  )}
-                </div>
-
-                {(savedBusinessIdentity.websiteUrl || savedBusinessIdentity.contactInformation) && (
-                  <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3 space-y-1.5 text-xs">
-                    {savedBusinessIdentity.websiteUrl && (
-                      <div className="truncate">
-                        <span className="text-[11px] text-[#707A72] mr-1.5">
-                          {t('Website:', 'ওয়েবসাইট:')}
-                        </span>
-                        <span className="font-mono text-cyan-300">
-                          {savedBusinessIdentity.websiteUrl}
-                        </span>
-                      </div>
-                    )}
-                    {savedBusinessIdentity.contactInformation && (
-                      <div className="break-words">
-                        <span className="text-[11px] text-[#707A72] mr-1.5">
-                          {t('Contact:', 'যোগাযোগ:')}
-                        </span>
-                        <span className="text-[#D4DBD5]">
-                          {savedBusinessIdentity.contactInformation}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3 space-y-2">
-                  <span className="block text-[11px] text-[#707A72]">
-                    {t('Key Products & Services', 'প্রধান পণ্য ও সার্ভিস')}
-                  </span>
-                  {activeWorkPoints.length === 0 ? (
-                    <p className="text-xs text-[#A1AAA2]">
-                      {t(
-                        'Configure your business description, AI assistant name, contact info, and key services so every reply matches your brand.',
-                        'আপনার ব্যবসার বিবরণ, এআই অ্যাসিস্ট্যান্টের নাম, যোগাযোগ ও প্রধান সার্ভিস সেট করুন যাতে প্রতিটি রিপ্লাই আপনার ব্র্যান্ডের সাথে মিলে যায়।'
-                      )}
-                    </p>
-                  ) : (
-                    <ul className="space-y-1.5">
-                      {activeWorkPoints.map((pt, idx) => (
-                        <li
-                          key={`${pt}-${idx}`}
-                          className="flex items-start gap-2 text-xs text-[#D4DBD5]"
-                        >
-                          <span className="text-[#B7F34A] font-bold">•</span>
-                          <span className="break-words">{pt}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleStartEditBusiness}
-                className="w-full min-h-[44px] rounded-xl glossy-btn py-3 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Edit3 size={14} />
-                <span>{t('Edit Business Identity', 'বিজনেস আইডেন্টিটি এডিট করুন')}</span>
-              </button>
-            </>
-          ) : (
-            <form onSubmit={handleSaveInlineBusiness} className="space-y-3.5">
-              <div>
-                <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                  {t('Business Name *', 'ব্যবসার নাম *')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={100}
-                  value={editBusinessName}
-                  onChange={(e) => setEditBusinessName(e.target.value)}
-                  placeholder="e.g. ABC Fashion / Tech World"
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                  {t('Business Description', 'ব্যবসার বিবরণ')}
-                </label>
-                <textarea
-                  rows={3}
-                  maxLength={1000}
-                  value={editBusinessDescription}
-                  onChange={(e) => setEditBusinessDescription(e.target.value)}
-                  placeholder={t(
-                    'Briefly describe what your business sells or offers, your target customers, and what makes you unique.',
-                    'আপনার ব্যবসা কী বিক্রি বা সার্ভিস দেয় এবং কাস্টমারদের কী সুবিধা দেন তা সংক্ষেপে লিখুন।'
-                  )}
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none resize-y"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                    {t('Business Category (Optional)', 'ব্যবসার ক্যাটাগরি (ঐচ্ছিক)')}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={100}
-                    value={editBusinessCategory}
-                    onChange={(e) => setEditBusinessCategory(e.target.value)}
-                    placeholder={t('e.g. Fashion & Apparel', 'যেমন: ফ্যাশন ও পোশাক')}
-                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                    {t('Website URL (Optional)', 'ওয়েবসাইট লিংক (ঐচ্ছিক)')}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="url"
-                    maxLength={300}
-                    value={editWebsiteUrl}
-                    onChange={(e) => setEditWebsiteUrl(e.target.value)}
-                    placeholder="https://yourbusiness.com"
-                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                  {t('Contact Information (Optional)', 'যোগাযোগের তথ্য (ঐচ্ছিক)')}
-                </label>
-                <input
-                  type="text"
-                  maxLength={300}
-                  value={editContactInformation}
-                  onChange={(e) => setEditContactInformation(e.target.value)}
-                  placeholder={t(
-                    'e.g. Phone/WhatsApp: 017XXXXXXXX, Email: support@yourbusiness.com',
-                    'যেমন: ফোন/হোয়াটসঅ্যাপ: ০১৭XXXXXXXX, ইমেইল: support@yourbusiness.com'
-                  )}
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                />
-              </div>
-
-              <div className="pt-2 border-t border-white/[0.08] space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-[#A1AAA2] font-medium">
-                      {t('AI Assistant Name (Bot Name)', 'এআই অ্যাসিস্ট্যান্টের নাম (বট নাম)')}
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleSuggestBotNames}
-                      disabled={suggestingNames}
-                      className="text-[11px] text-[#B7F34A] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                    >
-                      {suggestingNames ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : (
-                        <Wand2 size={11} />
-                      )}
-                      <span>{t('Suggest', 'সাজেশন')}</span>
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    maxLength={50}
-                    value={editBotName}
-                    onChange={(e) => setEditBotName(e.target.value)}
-                    placeholder="e.g. Mira, Alex, Support Assistant"
-                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                  />
-                  {suggestedNames.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {suggestedNames.map((name) => (
-                        <button
-                          key={name}
-                          type="button"
-                          onClick={() => setEditBotName(name)}
-                          className="rounded-lg border border-white/[0.1] bg-[#0B0D0C] hover:border-[#B7F34A]/50 px-2 py-1 text-[11px] text-[#D4DBD5] cursor-pointer"
-                        >
-                          {name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
-                    {t('Assistant Role / Description (Optional)', 'অ্যাসিস্ট্যান্টের ভূমিকা / বিবরণ (ঐচ্ছিক)')}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={400}
-                    value={editBotDescription}
-                    onChange={(e) => setEditBotDescription(e.target.value)}
-                    placeholder={t(
-                      'e.g. Sales & style advisor helping customers choose sizes and place orders',
-                      'যেমন: কাস্টমারদের সঠিক সাইজ বাছাই ও অর্ডার নিতে সহায়তা করে'
-                    )}
-                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] text-[#A1AAA2] font-medium">
-                    {t('Key Products & Services', 'প্রধান পণ্য ও সার্ভিস')}
-                  </label>
-                  {editWorkPoints.length < 8 && (
-                    <button
-                      type="button"
-                      onClick={() => setEditWorkPoints((prev) => [...prev, ''])}
-                      className="text-[11px] text-[#B7F34A] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus size={12} />
-                      <span>{t('Add Point', 'পয়েন্ট যোগ')}</span>
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  {editWorkPoints.map((pt, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={pt}
-                        onChange={(e) => {
-                          const next = [...editWorkPoints];
-                          next[idx] = e.target.value;
-                          setEditWorkPoints(next);
-                        }}
-                        placeholder={
-                          idx === 0
-                            ? t('e.g. Premium sneakers (৳1,500–৳4,500)', 'যেমন: প্রিমিয়াম স্নিকার্স (৳১,৫০০–৳৪,৫০০)')
-                            : t('e.g. Delivery across Bangladesh', 'যেমন: সারাদেশে হোম ডেলিভারি')
-                        }
-                        className="flex-1 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                      />
-                      {editWorkPoints.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditWorkPoints((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-1.5 text-[#707A72] hover:text-red-400 cursor-pointer"
-                          aria-label="Remove point"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={savingBusiness}
-                  className="flex-1 min-h-[42px] rounded-xl glossy-btn py-2.5 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  {savingBusiness ? (
-                    <Loader2 size={13} className="animate-spin text-black" />
-                  ) : (
-                    <Save size={13} />
-                  )}
-                  <span>
-                    {savingBusiness
-                      ? t('Saving...', 'সেভ হচ্ছে...')
-                      : t('Save Identity', 'আইডেন্টিটি সেভ করুন')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsEditingBusiness(false)}
-                  className="min-h-[42px] rounded-xl border border-white/[0.12] bg-[#0B0D0C] px-4 py-2.5 text-xs font-semibold text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-                >
-                  {t('Cancel', 'বাতিল')}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-
-        {/* Right: Zero-Friction One-Click Channel Connection */}
-        <div className="lg:col-span-7 rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-lg font-bold text-[#F5F7F2]">
-                {t('Connect Channels', 'চ্যানেল কানেক্ট করুন')}
-              </h2>
-              <p className="text-[11px] text-[#A1AAA2] mt-0.5">
-                {t(
-                  '1 Facebook Page & 1 WhatsApp per Google account · Independent connections',
-                  'প্রতি জিমেইল অ্যাকাউন্টে ১টি ফেসবুক পেজ ও ১টি হোয়াটসঅ্যাপ · আলাদা আলাদা কানেক্ট থাকবে'
-                )}
-              </p>
-            </div>
-            <span className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#0B0D0C] px-2.5 py-1 text-[10px] font-semibold text-[#D4DBD5]">
-              <ShieldCheck size={11} className="text-[#B7F34A]" />
-              <span>{t('1 Page Lock', '১-পেজ লক সুরক্ষিত')}</span>
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {channelCards.map((ch) => {
-              const isBusy = connectingChannel === ch.key;
-              return (
-                <div
-                  key={ch.key}
-                  className={`rounded-xl border p-4 transition-colors ${
-                    ch.connected
-                      ? 'border-[#B7F34A]/35 bg-[#0B0D0C]'
-                      : 'border-white/[0.09] bg-[#0B0D0C]/80'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${ch.accentClass}`}
-                      >
-                        {ch.icon}
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-[#F5F7F2]">{ch.name}</h3>
-                        <p className="text-xs text-[#A1AAA2] truncate">
-                          {ch.connected ? (
-                            <span className="text-[#B7F34A] font-medium">
-                              {t('Live', 'লাইভ')} · {ch.connectedLabel}
-                            </span>
-                          ) : (
-                            ch.capability
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {ch.connected ? (
-                        <button
-                          type="button"
-                          onClick={() => handleDisconnect(ch.key)}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#171C19] px-3.5 py-2 text-xs font-semibold text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 cursor-pointer"
-                        >
-                          <Unlink size={13} />
-                          <span>{t('Disconnect', 'ডিসকানেক্ট')}</span>
-                        </button>
-                      ) : (
-                        <>
-                          {ch.key === 'whatsapp' && (
-                            <button
-                              type="button"
-                              onClick={() => setShowDirectWaForm((prev) => !prev)}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#171C19] px-3 py-2 text-xs font-semibold text-[#D4DBD5] hover:border-[#4ADE80]/50 hover:text-[#F5F7F2] cursor-pointer"
-                            >
-                              <Wrench size={13} className="text-[#4ADE80]" />
-                              <span>{t('Phone ID & Token', 'Phone ID ও Token')}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleConnectChannel(ch.key)}
-                            disabled={isBusy || loadingStatus}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
-                          >
-                            {isBusy ? (
-                              <>
-                                <Loader2 size={13} className="animate-spin text-black" />
-                                <span>{t('Connecting...', 'কানেক্ট হচ্ছে...')}</span>
-                              </>
-                            ) : (
-                              <>
-                                <ExternalLink size={13} />
-                                <span>{ch.ctaLabel}</span>
-                              </>
-                            )}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Direct WhatsApp Cloud API Connect Panel (Phone Number ID + Access Token + Owner Env Sync) */}
-                  {ch.key === 'whatsapp' && !ch.connected && showDirectWaForm && (
-                    <div className="mt-4 pt-4 border-t border-white/[0.08] space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-bold text-[#F5F7F2]">
-                            {t(
-                              'Direct WhatsApp Cloud API Connect',
-                              'ডিরেক্ট হোয়াটসঅ্যাপ ক্লাউড এপিআই কানেক্ট'
-                            )}
-                          </p>
-                          <p className="text-[11px] text-[#A1AAA2]">
-                            {t(
-                              'Verified live with Meta and saved encrypted in Firestore (stays permanently connected).',
-                              'মেটার সাথে লাইভ ভেরিফাই করে Firestore-এ এনক্রিপ্টেড অবস্থায় স্থায়ীভাবে সেভ হবে।'
-                            )}
-                          </p>
-                        </div>
-                        {isOwnerAdmin && envWhatsAppConfigured && (
-                          <button
-                            type="button"
-                            onClick={handleConnectWhatsAppEnv}
-                            disabled={syncingEnvWa}
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#4ADE80]/40 bg-[#4ADE80]/10 px-3 py-1.5 text-[11px] font-bold text-[#4ADE80] hover:bg-[#4ADE80]/20 cursor-pointer disabled:opacity-60"
-                          >
-                            {syncingEnvWa ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : (
-                              <Zap size={12} />
-                            )}
-                            <span>
-                              {syncingEnvWa
-                                ? t('Syncing...', 'সিঙ্ক হচ্ছে...')
-                                : t(
-                                    `Connect from Server Env (${envWhatsAppPhoneId})`,
-                                    `Server Env থেকে কানেক্ট (${envWhatsAppPhoneId})`
-                                  )}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-
-                      <form onSubmit={handleConnectWhatsAppDirect} className="space-y-2.5">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-[11px] text-[#A1AAA2] mb-1">
-                              {t('WhatsApp Phone Number ID *', 'WhatsApp Phone Number ID *')}
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              inputMode="numeric"
-                              value={directWaPhoneId}
-                              onChange={(e) => setDirectWaPhoneId(e.target.value)}
-                              placeholder="e.g. 582910473829104"
-                              className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] text-[#A1AAA2] mb-1">
-                              {t('WhatsApp Business Account (WABA) ID (optional)', 'WABA ID (ঐচ্ছিক)')}
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={directWaWabaId}
-                              onChange={(e) => setDirectWaWabaId(e.target.value)}
-                              placeholder="e.g. 492817364512345"
-                              className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] text-[#A1AAA2] mb-1">
-                            {t('Permanent / System User Access Token *', 'WhatsApp Access Token *')}
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            autoComplete="off"
-                            value={directWaToken}
-                            onChange={(e) => setDirectWaToken(e.target.value)}
-                            placeholder="EAAG..."
-                            className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="submit"
-                            disabled={savingDirectWa}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
-                          >
-                            {savingDirectWa ? (
-                              <Loader2 size={13} className="animate-spin text-black" />
-                            ) : (
-                              <CheckCircle2 size={13} />
-                            )}
-                            <span>
-                              {savingDirectWa
-                                ? t('Verifying & Connecting...', 'ভেরিফাই ও কানেক্ট হচ্ছে...')
-                                : t('Verify & Save WhatsApp', 'ভেরিফাই ও সেভ করুন')}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowDirectWaForm(false)}
-                            className="min-h-[38px] rounded-xl border border-white/[0.12] bg-[#121614] px-3.5 py-2 text-xs font-semibold text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-                          >
-                            {t('Cancel', 'বাতিল')}
-                          </button>
-                        </div>
-                      </form>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* AI Personality & Communication Style Configuration Section */}
-      <MirrorBotPersonalityPanel
-        value={aiPersonality}
-        onChange={(next) => {
-          setAiPersonality(next);
-          setPersonalityDirty(true);
-          setPersonalityNotice(null);
-        }}
-        onSave={handleSaveAiPersonality}
-        saving={savingPersonality}
-        dirty={personalityDirty}
-        savedNotice={personalityNotice}
-      />
-
-      {/* Business Data & AI Knowledge Integration Section */}
-      <section className="rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]">
-                <Brain size={16} />
-              </span>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-[#F5F7F2]">
-                {t('Business Data & AI Knowledge Integration', 'ব্যবসার ডাটা ও এআই নলেজ ইন্টিগ্রেশন')}
-              </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#B7F34A]/35 bg-[#B7F34A]/10 px-2 py-0.5 text-[10px] font-bold text-[#B7F34A]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#B7F34A]" />
-                <span>{t('Live Reply Source', 'লাইভ রিপ্লাই সোর্স')}</span>
-              </span>
-            </div>
-            <p className="text-xs text-[#A1AAA2] max-w-2xl leading-relaxed">
-              {t(
-                'Paste your products, prices, delivery rules, offers, or FAQs below. Mirror Bot integrates this live to answer Messenger, Facebook & WhatsApp customers accurately—and can auto-generate new helpful data on its own.',
-                'নিচে আপনার পণ্য, দাম, ডেলিভারি চার্জ, অফার বা যেকোনো তথ্য লিখুন/পেস্ট করুন। মিরর বট এটি লাইভ ইন্টিগ্রেট করে সরাসরি এই ডাটা থেকেই মেসেঞ্জার, ফেসবুক ও হোয়াটসঅ্যাপে রিপ্লাই দেবে এবং চাইলে নিজেই নতুন ডাটা জেনারেট করতে পারবে।'
-              )}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleToggleAutoLearn}
-            disabled={savingKnowledge}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
-              autoLearnKnowledge
-                ? 'border-[#B7F34A]/40 bg-[#B7F34A]/15 text-[#B7F34A]'
-                : 'border-white/[0.12] bg-[#0B0D0C] text-[#A1AAA2]'
-            }`}
-          >
-            <Sparkles size={13} />
-            <span>
-              {t('Auto-Learn', 'অটো-লার্ন')}: {autoLearnKnowledge ? t('ON', 'চালু') : t('OFF', 'বন্ধ')}
-            </span>
-          </button>
-        </div>
-
-        {/* Website Knowledge Import Box (Strictly Isolated Per Business Workspace) */}
-        <div className="rounded-xl border border-cyan-400/25 bg-cyan-400/[0.04] p-4 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Globe size={14} className="text-cyan-300 shrink-0" />
-                <span className="text-xs font-bold text-[#F5F7F2]">
-                  {t('Import Knowledge from Your Website', 'আপনার ওয়েবসাইট থেকে ব্যবসার তথ্য ইমপোর্ট করুন')}
-                </span>
-                {importedWebsiteUrl && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/35 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
-                    <CheckCircle2 size={10} />
-                    <span>
-                      {websitePagesCrawled > 0
-                        ? isBangla
-                          ? `${websitePagesCrawled}টি পেজ সিঙ্কড`
-                          : `${websitePagesCrawled} page${websitePagesCrawled === 1 ? '' : 's'} synced`
-                        : t('Synced', 'সিঙ্কড')}
-                    </span>
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-[#A1AAA2] leading-relaxed">
-                {t(
-                  'Enter your website URL to automatically extract your business name, services, products, pricing, FAQs, policies, and contact info. Isolated strictly to your workspace—your manual data below always takes priority.',
-                  'আপনার ওয়েবসাইট লিংক দিন—মিরর বট নিরাপদভাবে হোমপেজ, সার্ভিস, প্রোডাক্ট, দাম, FAQ, পলিসি ও যোগাযোগের তথ্য ইমপোর্ট করে শুধু আপনার ব্যবসার জন্য সংরক্ষণ করবে।'
-                )}
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleImportWebsite} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <input
-              type="text"
-              inputMode="url"
-              maxLength={300}
-              value={websiteUrlInput}
-              onChange={(e) => setWebsiteUrlInput(e.target.value)}
-              disabled={importingWebsite}
-              placeholder={t(
-                'https://yourbusiness.com',
-                'https://yourbusiness.com'
-              )}
-              className="sm:col-span-8 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-cyan-400/60 focus:outline-none disabled:opacity-60"
+      {activeTab === 'business' && (
+        <MirrorBotBusinessSetup
+          businessName={editBusinessName}
+          onChangeBusinessName={(v) => {
+            setEditBusinessName(v);
+            setBusinessDirty(true);
+          }}
+          botName={editBotName}
+          onChangeBotName={(v) => {
+            setEditBotName(v);
+            setBusinessDirty(true);
+          }}
+          websiteUrl={editWebsiteUrl}
+          onChangeWebsiteUrl={(v) => {
+            setEditWebsiteUrl(v);
+            setBusinessDirty(true);
+          }}
+          businessDescription={editBusinessDescription}
+          onChangeBusinessDescription={(v) => {
+            setEditBusinessDescription(v);
+            setBusinessDirty(true);
+          }}
+          businessCategory={editBusinessCategory}
+          onChangeBusinessCategory={(v) => {
+            setEditBusinessCategory(v);
+            setBusinessDirty(true);
+          }}
+          contactInformation={editContactInformation}
+          onChangeContactInformation={(v) => {
+            setEditContactInformation(v);
+            setBusinessDirty(true);
+          }}
+          botDescription={editBotDescription}
+          onChangeBotDescription={(v) => {
+            setEditBotDescription(v);
+            setBusinessDirty(true);
+          }}
+          workPoints={editWorkPoints}
+          onChangeWorkPoints={(next) => {
+            setEditWorkPoints(next);
+            setBusinessDirty(true);
+          }}
+          suggestingNames={suggestingNames}
+          suggestedNames={suggestedNames}
+          onSuggestBotNames={handleSuggestBotNames}
+          savingBusiness={savingBusiness}
+          businessDirty={businessDirty}
+          onSaveBusiness={handleSaveBusiness}
+          knowledgeSlot={
+            <MirrorBotKnowledgeSetup
+              knowledgeText={knowledgeText}
+              onChangeKnowledgeText={(v) => {
+                setKnowledgeText(v);
+                setKnowledgeDirty(true);
+              }}
+              knowledgeDirty={knowledgeDirty}
+              savingKnowledge={savingKnowledge}
+              onSaveIntegratedData={() => void handleSaveIntegratedData()}
+              structuringKnowledge={structuringKnowledge}
+              onStructureFromData={() => void handleStructureFromData()}
+              websiteUrlInput={websiteUrlInput}
+              onChangeWebsiteUrlInput={setWebsiteUrlInput}
+              importedWebsiteUrl={importedWebsiteUrl}
+              websiteKnowledgeText={websiteKnowledgeText}
+              onChangeWebsiteKnowledgeText={(v) => {
+                setWebsiteKnowledgeText(v);
+                setWebsiteKnowledgeDirty(true);
+              }}
+              websiteKnowledgeDirty={websiteKnowledgeDirty}
+              savingWebsiteKnowledge={savingWebsiteKnowledge}
+              onSaveEditedWebsiteKnowledge={() => void handleSaveEditedWebsiteKnowledge()}
+              websiteImportedAtLabel={formatShortTimestamp(websiteImportedAt, isBangla)}
+              websitePagesCrawled={websitePagesCrawled}
+              importingWebsite={importingWebsite}
+              clearingWebsite={clearingWebsite}
+              websiteImportStatus={websiteImportStatus}
+              onImportWebsite={handleImportWebsite}
+              onClearWebsiteKnowledge={() => void handleClearWebsiteKnowledge()}
+              extractedWebsiteIdentity={extractedWebsiteIdentity}
+              applyingWebsiteIdentity={applyingWebsiteIdentity}
+              onApplyExtractedWebsiteIdentity={() => void handleApplyExtractedWebsiteIdentity()}
+              onDismissExtractedWebsiteIdentity={() => setExtractedWebsiteIdentity(null)}
+              autoLearnKnowledge={autoLearnKnowledge}
+              onToggleAutoLearn={() => void handleToggleAutoLearn()}
+              aiTopicFocus={aiTopicFocus}
+              onChangeAiTopicFocus={setAiTopicFocus}
+              generatingKnowledge={generatingKnowledge}
+              onAiGenerateNewData={() => void handleAiGenerateNewData()}
+              knowledgeItems={knowledgeItems}
+              deletingCardId={deletingCardId}
+              onDeleteKnowledgeItem={(id) => void handleDeleteKnowledgeItem(id)}
+              showAddCardForm={showAddCardForm}
+              onToggleAddCardForm={() => setShowAddCardForm((prev) => !prev)}
+              newCardTitle={newCardTitle}
+              onChangeNewCardTitle={setNewCardTitle}
+              newCardCategory={newCardCategory}
+              onChangeNewCardCategory={setNewCardCategory}
+              newCardContent={newCardContent}
+              onChangeNewCardContent={setNewCardContent}
+              onAddManualCard={handleAddManualCard}
             />
-            <button
-              type="submit"
-              disabled={importingWebsite || !websiteUrlInput.trim()}
-              className="sm:col-span-4 min-h-[40px] rounded-xl glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {importingWebsite ? (
-                <>
-                  <Loader2 size={13} className="animate-spin text-black" />
-                  <span>{t('Importing Website...', 'ওয়েবসাইট ইমপোর্ট হচ্ছে...')}</span>
-                </>
-              ) : (
-                <>
-                  <Globe size={13} />
-                  <span>
-                    {importedWebsiteUrl
-                      ? t('Re-import Website', 'আবার ইমপোর্ট করুন')
-                      : t('Import Website', 'ওয়েবসাইট ইমপোর্ট করুন')}
-                  </span>
-                </>
-              )}
-            </button>
-          </form>
-
-          {importingWebsite && (
-            <div className="flex items-center gap-2 rounded-lg border border-cyan-400/20 bg-[#0B0D0C] px-3 py-2 text-[11px] text-cyan-200">
-              <Loader2 size={12} className="animate-spin shrink-0" />
-              <span>
-                {t(
-                  'Securely crawling your website pages (About, Services, Products, Pricing, FAQ, Contact) and extracting verified business knowledge...',
-                  'নিরাপদভাবে আপনার ওয়েবসাইটের পেজগুলো (About, Services, Products, Pricing, FAQ, Contact) অ্যানালাইসিস করে ব্যবসার তথ্য সাজানো হচ্ছে...'
-                )}
-              </span>
-            </div>
-          )}
-
-          {websiteImportStatus && (
-            <div
-              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
-                websiteImportStatus.type === 'success'
-                  ? 'border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#D9F99D]'
-                  : 'border-red-500/35 bg-red-500/10 text-red-200'
-              }`}
-            >
-              {websiteImportStatus.type === 'success' ? (
-                <CheckCircle2 size={13} className="shrink-0 mt-0.5 text-[#B7F34A]" />
-              ) : (
-                <AlertCircle size={13} className="shrink-0 mt-0.5 text-red-400" />
-              )}
-              <span className="leading-relaxed">{websiteImportStatus.text}</span>
-            </div>
-          )}
-
-          {importedWebsiteUrl && (
-            <div className="rounded-lg border border-white/[0.08] bg-[#0B0D0C] px-3 py-2.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="font-mono text-cyan-300 truncate max-w-[260px] sm:max-w-[360px]">
-                    {importedWebsiteUrl}
-                  </span>
-                  {websiteImportedAt && (
-                    <span className="text-[#707A72]">
-                      · {t('Updated', 'আপডেট')}: {formatReplyTimestamp(websiteImportedAt, isBangla)}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  {websiteKnowledgeText && (
-                    <button
-                      type="button"
-                      onClick={() => setShowWebsitePreview((prev) => !prev)}
-                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#121614] px-2.5 py-1 text-[10px] font-semibold text-[#D4DBD5] hover:border-cyan-400/40 hover:text-cyan-200 cursor-pointer"
-                    >
-                      {showWebsitePreview ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                      <span>
-                        {showWebsitePreview
-                          ? t('Hide Extracted Info', 'তথ্য লুকান')
-                          : t('View Extracted Info', 'ইমপোর্ট করা তথ্য দেখুন')}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleClearWebsiteKnowledge}
-                    disabled={clearingWebsite}
-                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#121614] px-2 py-1 text-[10px] font-semibold text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 cursor-pointer disabled:opacity-60"
-                  >
-                    {clearingWebsite ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
-                    <span>{t('Remove', 'মুছুন')}</span>
-                  </button>
-                </div>
-              </div>
-
-              {extractedWebsiteIdentity && (
-                <div className="rounded-lg border border-[#B7F34A]/30 bg-[#B7F34A]/[0.05] p-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-[#B7F34A]">
-                      {t(
-                        'Business Identity Details Found on Website (Optional Apply)',
-                        'ওয়েবসাইটে পাওয়া বিজনেস আইডেন্টিটি তথ্য (ঐচ্ছিক)'
-                      )}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleApplyExtractedWebsiteIdentity}
-                        disabled={applyingWebsiteIdentity}
-                        className="rounded-md bg-[#B7F34A] px-2.5 py-1 text-[10px] font-bold text-black hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                      >
-                        {applyingWebsiteIdentity ? (
-                          <Loader2 size={10} className="animate-spin" />
-                        ) : (
-                          <Check size={10} />
-                        )}
-                        <span>{t('Apply to Business Identity', 'বিজনেস আইডেন্টিটিতে যুক্ত করুন')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setExtractedWebsiteIdentity(null)}
-                        className="rounded-md border border-white/[0.12] px-2 py-1 text-[10px] text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-                      >
-                        {t('Dismiss', 'বাদ দিন')}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-[#D4DBD5] space-y-1">
-                    {extractedWebsiteIdentity.businessName && (
-                      <p>
-                        <strong className="text-[#F5F7F2]">{t('Name:', 'নাম:')}</strong>{' '}
-                        {extractedWebsiteIdentity.businessName}
-                      </p>
-                    )}
-                    {extractedWebsiteIdentity.businessCategory && (
-                      <p>
-                        <strong className="text-[#F5F7F2]">{t('Category:', 'ক্যাটাগরি:')}</strong>{' '}
-                        {extractedWebsiteIdentity.businessCategory}
-                      </p>
-                    )}
-                    {extractedWebsiteIdentity.businessDescription && (
-                      <p className="line-clamp-2">
-                        <strong className="text-[#F5F7F2]">{t('Description:', 'বিবরণ:')}</strong>{' '}
-                        {extractedWebsiteIdentity.businessDescription}
-                      </p>
-                    )}
-                    {extractedWebsiteIdentity.contactInformation && (
-                      <p>
-                        <strong className="text-[#F5F7F2]">{t('Contact:', 'যোগাযোগ:')}</strong>{' '}
-                        {extractedWebsiteIdentity.contactInformation}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {showWebsitePreview && (
-                <div className="rounded-lg border border-white/[0.08] bg-[#121614] p-3 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[#D4DBD5]">
-                      {t(
-                        'Review & Edit Extracted Website Knowledge',
-                        'ইমপোর্ট করা ওয়েবসাইট নলেজ রিভিউ ও এডিট করুন'
-                      )}
-                    </span>
-                    <span className="text-[10px] font-mono text-[#707A72]">
-                      {websiteKnowledgeText.length}/10000
-                    </span>
-                  </div>
-                  <textarea
-                    rows={6}
-                    maxLength={10000}
-                    value={websiteKnowledgeText}
-                    onChange={(e) => {
-                      setWebsiteKnowledgeText(e.target.value);
-                      setWebsiteKnowledgeDirty(true);
-                    }}
-                    className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-[11px] text-[#D4DBD5] leading-relaxed focus:border-cyan-400/60 focus:outline-none resize-y"
-                  />
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSaveEditedWebsiteKnowledge}
-                      disabled={savingWebsiteKnowledge || !websiteKnowledgeDirty}
-                      className="min-h-[34px] rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 px-3 py-1.5 text-[11px] font-bold text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {savingWebsiteKnowledge ? (
-                        <Loader2 size={11} className="animate-spin" />
-                      ) : (
-                        <Save size={11} />
-                      )}
-                      <span>
-                        {savingWebsiteKnowledge
-                          ? t('Saving...', 'সেভ হচ্ছে...')
-                          : t('Save Edited Website Knowledge', 'এডিট করা নলেজ সেভ করুন')}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Raw Business Data Input Box */}
-        <div className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="mirrorbot-knowledge-input"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#F5F7F2]"
-            >
-              <Database size={13} className="text-[#B7F34A]" />
-              <span>{t('Input Your Business Data (Live Feed)', 'আপনার ব্যবসার ডাটা ইনপুট করুন (লাইভ ফিড)')}</span>
-            </label>
-            <span className="text-[11px] font-mono text-[#707A72]">
-              {knowledgeText.length}/8000
-            </span>
-          </div>
-
-          <textarea
-            id="mirrorbot-knowledge-input"
-            rows={5}
-            maxLength={8000}
-            value={knowledgeText}
-            onChange={(e) => {
-              setKnowledgeText(e.target.value);
-              setKnowledgeDirty(true);
-            }}
-            placeholder={t(
-              'Example:\n- Running Sneakers: ৳2,450 (Sizes 40–44)\n- Inside Dhaka Delivery: ৳70 (24 hours), Outside Dhaka: ৳130 (48–72 hours)\n- Cash on delivery available. Exchange within 3 days.\n- Hotline / WhatsApp: 017XXXXXXXX',
-              'উদাহরণ:\n- প্রিমিয়াম স্নিকার্স: ৳২,৪৫০ (সাইজ ৪০–৪৪)\n- ঢাকার ভিতরে ডেলিভারি: ৳৭০ (২৪ ঘণ্টা), ঢাকার বাইরে: ৳১৩০ (৪৮–৭২ ঘণ্টা)\n- ক্যাশ অন ডেলিভারি আছে। ৩ দিনের মধ্যে সাইজ এক্সচেঞ্জ করা যাবে।\n- যোগাযোগ / হোয়াটসঅ্যাপ: ০১৭XXXXXXXX'
-            )}
-            className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3.5 py-3 text-xs text-[#F5F7F2] placeholder:text-[#707A72] leading-relaxed focus:border-[#B7F34A]/60 focus:outline-none resize-y"
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSaveIntegratedData()}
-                disabled={savingKnowledge}
-                className="min-h-[40px] rounded-xl glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                {savingKnowledge ? (
-                  <Loader2 size={13} className="animate-spin text-black" />
-                ) : (
-                  <Save size={13} />
-                )}
-                <span>
-                  {savingKnowledge
-                    ? t('Integrating...', 'ইন্টিগ্রেট হচ্ছে...')
-                    : t('Integrate & Go Live', 'ডাটা ইন্টিগ্রেট ও লাইভ করুন')}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleStructureFromData}
-                disabled={structuringKnowledge || !knowledgeText.trim()}
-                className="min-h-[40px] rounded-xl border border-[#B7F34A]/35 bg-[#B7F34A]/10 hover:bg-[#B7F34A]/20 px-3.5 py-2 text-xs font-bold text-[#B7F34A] inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-              >
-                {structuringKnowledge ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Wand2 size={13} />
-                )}
-                <span>
-                  {structuringKnowledge
-                    ? t('Extracting...', 'সাজানো হচ্ছে...')
-                    : t('Extract Cards from Data', 'ডাটা থেকে কার্ড সাজান')}
-                </span>
-              </button>
-            </div>
-
-            {knowledgeDirty && (
-              <span className="text-[11px] text-amber-300 font-medium">
-                {t('Unsaved changes — click Integrate to go live', 'সেভ করা হয়নি — লাইভ করতে ইন্টিগ্রেট ক্লিক করুন')}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* AI Auto-Generate New Data Bar */}
-        <div className="rounded-xl border border-[#B7F34A]/25 bg-[#B7F34A]/[0.04] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles size={14} className="text-[#B7F34A]" />
-              <span className="text-xs font-bold text-[#F5F7F2]">
-                {t('Let Mirror Bot Auto-Generate New Data', 'মিরর বটকে দিয়ে নিজে থেকেই নতুন ডাটা জেনারেট করুন')}
-              </span>
-            </div>
-            <span className="text-[11px] text-[#A1AAA2]">
-              {t('Creates fresh FAQs, offers & sales answers', 'নতুন প্রশ্নোত্তর, পলিসি ও সেলস রিপ্লাই তৈরি করে')}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-            <input
-              type="text"
-              value={aiTopicFocus}
-              onChange={(e) => setAiTopicFocus(e.target.value)}
-              maxLength={140}
-              placeholder={t(
-                'Optional focus topic (e.g., delivery policy, return rules, bulk discounts)',
-                'ঐচ্ছিক টপিক লিখুন (যেমন: ডেলিভারি চার্জ, রিটার্ন পলিসি, পাইকারি ডিসকাউন্ট)'
-              )}
-              className="sm:col-span-8 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A]/60 focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={handleAiGenerateNewData}
-              disabled={generatingKnowledge}
-              className="sm:col-span-4 min-h-[40px] rounded-xl glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {generatingKnowledge ? (
-                <>
-                  <Loader2 size={13} className="animate-spin text-black" />
-                  <span>{t('Generating...', 'জেনারেট হচ্ছে...')}</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles size={13} />
-                  <span>{t('AI Generate New Data', 'AI দিয়ে নতুন ডাটা জেনারেট')}</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Structured Live Knowledge Cards */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BookOpen size={14} className="text-[#B7F34A]" />
-              <h3 className="text-xs sm:text-sm font-bold text-[#F5F7F2]">
-                {t('Integrated Knowledge Base', 'ইন্টিগ্রেটেড লাইভ নলেজ কার্ড')} ({knowledgeItems.length})
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowAddCardForm((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0B0D0C] hover:border-[#B7F34A]/50 px-3 py-1.5 text-[11px] font-semibold text-[#D4DBD5] hover:text-[#B7F34A] transition-colors cursor-pointer"
-            >
-              <Plus size={12} />
-              <span>{t('Add Manual Card', 'ম্যানুয়াল কার্ড যোগ')}</span>
-            </button>
-          </div>
-
-          {showAddCardForm && (
-            <form
-              onSubmit={handleAddManualCard}
-              className="rounded-xl border border-[#B7F34A]/35 bg-[#0B0D0C] p-4 space-y-3"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  maxLength={100}
-                  value={newCardTitle}
-                  onChange={(e) => setNewCardTitle(e.target.value)}
-                  placeholder={t('Title (e.g. Dhaka Delivery Charge)', 'শিরোনাম (যেমন: ঢাকা ডেলিভারি চার্জ)')}
-                  className="sm:col-span-8 rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-                />
-                <select
-                  value={newCardCategory}
-                  onChange={(e) => setNewCardCategory(e.target.value as MirrorBotKnowledgeCategory)}
-                  className="sm:col-span-4 rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs text-[#F5F7F2] focus:border-[#B7F34A] focus:outline-none"
-                >
-                  <option value="product">{t('Product / Price', 'পণ্য / দাম')}</option>
-                  <option value="faq">{t('FAQ', 'সাধারণ প্রশ্ন')}</option>
-                  <option value="policy">{t('Policy / Delivery', 'পলিসি / ডেলিভারি')}</option>
-                  <option value="offer">{t('Offer', 'অফার')}</option>
-                  <option value="general">{t('General', 'সাধারণ তথ্য')}</option>
-                </select>
-              </div>
-              <textarea
-                required
-                rows={2}
-                maxLength={500}
-                value={newCardContent}
-                onChange={(e) => setNewCardContent(e.target.value)}
-                placeholder={t(
-                  'Exact live answer or business detail Mirror Bot should use...',
-                  'মিরর বট যে সঠিক তথ্য দিয়ে রিপ্লাই দেবে তা লিখুন...'
-                )}
-                className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
-              />
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  className="rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer"
-                >
-                  {t('Add & Go Live', 'যোগ করে লাইভ করুন')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddCardForm(false)}
-                  className="rounded-xl border border-white/[0.1] px-3 py-2 text-xs text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-                >
-                  {t('Cancel', 'বাতিল')}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {knowledgeItems.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#0B0D0C] px-5 py-7 text-center space-y-1.5">
-              <p className="text-xs font-semibold text-[#F5F7F2]">
-                {t('No structured knowledge cards yet', 'এখনো কোনো নলেজ কার্ড যোগ করা হয়নি')}
-              </p>
-              <p className="text-[11px] text-[#A1AAA2] max-w-lg mx-auto leading-relaxed">
-                {t(
-                  'Paste your data above and click "Extract Cards from Data", or click "AI Generate New Data" to let Mirror Bot create ready-to-use live answers automatically.',
-                  'উপরে আপনার ডাটা পেস্ট করে "ডাটা থেকে কার্ড সাজান" ক্লিক করুন, অথবা "AI দিয়ে নতুন ডাটা জেনারেট" বাটনে ক্লিক করে মিরর বটকে দিয়ে নিজেই লাইভ ডাটা তৈরি করান।'
-                )}
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pr-1">
-              {knowledgeItems.map((item) => {
-                const srcMeta = getSourceMeta(item.source);
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-3.5 space-y-2 flex flex-col justify-between"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-bold text-[#F5F7F2] leading-snug">
-                          {item.title}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteKnowledgeItem(item.id)}
-                          disabled={deletingCardId === item.id}
-                          className="text-[#707A72] hover:text-red-400 p-0.5 shrink-0 cursor-pointer"
-                          title={t('Remove card', 'কার্ড মুছুন')}
-                        >
-                          {deletingCardId === item.id ? (
-                            <Loader2 size={12} className="animate-spin" />
-                          ) : (
-                            <Trash2 size={12} />
-                          )}
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded border border-white/[0.1] bg-[#121614] px-1.5 py-0.5 text-[10px] font-medium text-[#A1AAA2]">
-                          {getCategoryLabel(item.category)}
-                        </span>
-                        <span
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${srcMeta.cls}`}
-                        >
-                          {srcMeta.label}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#D4DBD5] leading-relaxed whitespace-pre-wrap break-words">
-                        {item.content}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Live AI Preview & Testing Section */}
-      <MirrorBotAiPreview
-        businessIdentity={liveBusinessIdentity}
-        aiPersonality={aiPersonality}
-        workPoints={activeWorkPoints}
-        knowledgeText={knowledgeText}
-        knowledgeItems={knowledgeItems}
-        websiteUrl={importedWebsiteUrl || liveBusinessIdentity.websiteUrl}
-        websiteKnowledgeText={websiteKnowledgeText}
-      />
-
-      {/* Auto-Reply System & Live Recent Replies Activity */}
-      {(() => {
-        const getChannelMeta = (ch: ReplyLogChannel) => {
-          switch (ch) {
-            case 'messenger':
-              return {
-                label: t('Messenger', 'মেসেঞ্জার'),
-                badgeClass: 'border-[#A78BFA]/30 bg-[#A78BFA]/10 text-[#C4B5FD]',
-                icon: <MessageSquare size={12} />,
-              };
-            case 'facebook_comment':
-              return {
-                label: t('FB Comment', 'ফেসবুক কমেন্ট'),
-                badgeClass: 'border-[#60A5FA]/30 bg-[#60A5FA]/10 text-[#93C5FD]',
-                icon: <Facebook size={12} />,
-              };
-            case 'whatsapp':
-              return {
-                label: t('WhatsApp', 'হোয়াটসঅ্যাপ'),
-                badgeClass: 'border-[#4ADE80]/30 bg-[#4ADE80]/10 text-[#86EFAC]',
-                icon: <MessageCircle size={12} />,
-              };
-            default:
-              return {
-                label: t('Live Test', 'লাইভ টেস্ট'),
-                badgeClass: 'border-[#B7F34A]/30 bg-[#B7F34A]/10 text-[#B7F34A]',
-                icon: <Zap size={12} />,
-              };
           }
-        };
+        />
+      )}
 
-        const filteredLogs =
-          channelFilter === 'all'
-            ? replyLogs
-            : replyLogs.filter((item) => item.channel === channelFilter);
+      {activeTab === 'style' && (
+        <MirrorBotPersonalityPanel
+          value={aiPersonality}
+          onChange={(next) => {
+            setAiPersonality(next);
+            setPersonalityDirty(true);
+            setPersonalityNotice(null);
+          }}
+          onSave={handleSaveAiPersonality}
+          saving={savingPersonality}
+          dirty={personalityDirty}
+          savedNotice={personalityNotice}
+        />
+      )}
 
-        const filteredRecipients =
-          channelFilter === 'all'
-            ? recipients
-            : recipients.filter((item) => item.channel === channelFilter);
+      {activeTab === 'activity' && (
+        <MirrorBotActivity
+          activeSubTab={activeActivitySubTab}
+          onChangeSubTab={setActiveActivitySubTab}
+          businessIdentity={liveBusinessIdentity}
+          aiPersonality={aiPersonality}
+          workPoints={activeWorkPoints}
+          knowledgeText={knowledgeText}
+          knowledgeItems={knowledgeItems}
+          websiteUrl={importedWebsiteUrl || liveBusinessIdentity.websiteUrl}
+          websiteKnowledgeText={websiteKnowledgeText}
+          testSenderName={testSenderName}
+          onChangeTestSenderName={setTestSenderName}
+          testMessage={testMessage}
+          onChangeTestMessage={setTestMessage}
+          testingReply={testingReply}
+          onSendTestAutoReply={handleSendTestAutoReply}
+          replyLogs={replyLogs}
+          recipients={recipients}
+          loadingReplies={loadingReplies}
+          refreshingReplies={refreshingReplies}
+          onRefreshReplies={() => void fetchReplyActivity(false)}
+          channelFilter={channelFilter}
+          onChangeChannelFilter={setChannelFilter}
+          confirmingClear={confirmingClear}
+          onSetConfirmingClear={setConfirmingClear}
+          clearingLogs={clearingLogs}
+          onClearReplyLogs={() => void handleClearReplyLogs()}
+        />
+      )}
 
-        const filterOptions: Array<{ key: 'all' | ReplyLogChannel; label: string; count: number }> = [
-          { key: 'all', label: t('All', 'সব'), count: replyLogs.length },
-          {
-            key: 'messenger',
-            label: t('Messenger', 'মেসেঞ্জার'),
-            count: replySummary.byChannel.messenger,
-          },
-          {
-            key: 'facebook_comment',
-            label: t('FB Comment', 'ফেসবুক কমেন্ট'),
-            count: replySummary.byChannel.facebook_comment,
-          },
-          {
-            key: 'whatsapp',
-            label: t('WhatsApp', 'হোয়াটসঅ্যাপ'),
-            count: replySummary.byChannel.whatsapp,
-          },
-          {
-            key: 'web_test',
-            label: t('Test', 'টেস্ট'),
-            count: replySummary.byChannel.web_test,
-          },
-        ];
-
-        return (
-          <section className="rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-5">
-            {/* Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]">
-                    <Zap size={15} />
-                  </span>
-                  <h2 className="font-display text-lg sm:text-xl font-bold text-[#F5F7F2]">
-                    {t('Auto-Reply Activity & Recent Replies', 'অটো-রিপ্লাই সিস্টেম ও রিসেন্ট রিপ্লাই')}
-                  </h2>
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                      autoReplyEnabled
-                        ? 'border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]'
-                        : 'border-white/[0.12] bg-[#0B0D0C] text-[#A1AAA2]'
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        autoReplyEnabled ? 'bg-[#B7F34A]' : 'bg-[#707A72]'
-                      }`}
-                    />
-                    {autoReplyEnabled ? t('Active', 'সক্রিয়') : t('Paused', 'বিরতিতে')}
-                  </span>
-                </div>
-                <p className="text-xs text-[#A1AAA2]">
-                  {t(
-                    'Track who messaged, who received an auto-reply, and view every recent reply from Messenger, Facebook Comments, and WhatsApp.',
-                    'কে কে মেসেজ করেছে, কাকে কাকে অটো-রিপ্লাই করা হয়েছে এবং মেসেঞ্জার, ফেসবুক কমেন্ট ও হোয়াটসঅ্যাপের রিসেন্ট সব রিপ্লাই এখানে দেখুন।'
-                  )}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fetchReplyActivity(false)}
-                  disabled={refreshingReplies}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#0B0D0C] px-3 py-1.5 text-xs font-semibold text-[#D4DBD5] hover:border-[#B7F34A]/45 hover:text-[#F5F7F2] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw size={13} className={refreshingReplies ? 'animate-spin text-[#B7F34A]' : ''} />
-                  <span>{t('Refresh', 'রিফ্রেশ')}</span>
-                </button>
-
-                {replyLogs.length > 0 && !confirmingClear && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingClear(true)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-1.5 text-xs font-semibold text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 transition-colors cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                    <span>{t('Clear', 'মুছুন')}</span>
-                  </button>
-                )}
-
-                {confirmingClear && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleClearReplyLogs}
-                      disabled={clearingLogs}
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-500/50 bg-red-950/50 px-3 py-1.5 text-xs font-bold text-red-200 hover:bg-red-900/60 cursor-pointer disabled:opacity-60"
-                    >
-                      {clearingLogs ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-                      <span>{t('Confirm Clear', 'নিশ্চিত মুছুন')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingClear(false)}
-                      className="inline-flex min-h-[36px] items-center rounded-xl border border-white/[0.12] bg-[#0B0D0C] px-2.5 py-1.5 text-xs text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-                    >
-                      {t('Cancel', 'বাতিল')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Built-in Quick Auto-Reply Tester (uses live integrated data!) */}
-            <form
-              onSubmit={handleSendTestAutoReply}
-              className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-4 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#F5F7F2]">
-                  {t('Test Auto-Reply Live', 'সরাসরি অটো-রিপ্লাই টেস্ট করুন')}
-                </span>
-                <span className="text-[11px] text-[#707A72]">
-                  {t(
-                    'Replies directly from your integrated Business Info & Data above',
-                    'উপরে দেওয়া আপনার ব্যবসার তথ্য ও ইন্টিগ্রেটেড ডাটা থেকে সরাসরি রিপ্লাই দেবে'
-                  )}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <input
-                  type="text"
-                  value={testSenderName}
-                  onChange={(e) => setTestSenderName(e.target.value)}
-                  maxLength={80}
-                  placeholder={t('Customer name (optional)', 'কাস্টমারের নাম (ঐচ্ছিক)')}
-                  className="sm:col-span-3 rounded-xl border border-white/[0.1] bg-[#121614] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A]/60 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={testMessage}
-                  onChange={(e) => setTestMessage(e.target.value)}
-                  maxLength={500}
-                  placeholder={t(
-                    'Type a sample customer message (e.g., What is the price or delivery charge?)',
-                    'একটি স্যাম্পল কাস্টমার মেসেজ লিখুন (যেমন: দাম কত বা ডেলিভারি চার্জ কত?)'
-                  )}
-                  className="sm:col-span-6 rounded-xl border border-white/[0.1] bg-[#121614] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A]/60 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={testingReply || !testMessage.trim()}
-                  className="sm:col-span-3 min-h-[40px] rounded-xl glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55"
-                >
-                  {testingReply ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin text-black" />
-                      <span>{t('Replying...', 'রিপ্লাই হচ্ছে...')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send size={13} />
-                      <span>{t('Send Auto-Reply', 'অটো-রিপ্লাই দেখুন')}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-
-            {/* View Switcher + Channel Filters */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex rounded-xl border border-white/[0.1] bg-[#0B0D0C] p-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveActivityTab('recent')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                    activeActivityTab === 'recent'
-                      ? 'bg-[#B7F34A] text-[#0B0D0C]'
-                      : 'text-[#A1AAA2] hover:text-[#F5F7F2]'
-                  }`}
-                >
-                  <Clock size={13} />
-                  <span>{t('Recent Replies', 'রিসেন্ট রিপ্লাই')}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] ${
-                      activeActivityTab === 'recent'
-                        ? 'bg-[#0B0D0C]/15 text-[#0B0D0C]'
-                        : 'bg-white/[0.08] text-[#D4DBD5]'
-                    }`}
-                  >
-                    {replyLogs.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveActivityTab('recipients')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                    activeActivityTab === 'recipients'
-                      ? 'bg-[#B7F34A] text-[#0B0D0C]'
-                      : 'text-[#A1AAA2] hover:text-[#F5F7F2]'
-                  }`}
-                >
-                  <Users size={13} />
-                  <span>{t('Who Was Replied To', 'কাকে কাকে রিপ্লাই হয়েছে')}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] ${
-                      activeActivityTab === 'recipients'
-                        ? 'bg-[#0B0D0C]/15 text-[#0B0D0C]'
-                        : 'bg-white/[0.08] text-[#D4DBD5]'
-                    }`}
-                  >
-                    {recipients.length}
-                  </span>
-                </button>
-              </div>
-
-              {/* Channel Filter Bar */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {filterOptions.map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setChannelFilter(opt.key)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                      channelFilter === opt.key
-                        ? 'border-[#B7F34A]/50 bg-[#B7F34A]/15 text-[#B7F34A]'
-                        : 'border-white/[0.09] bg-[#0B0D0C] text-[#A1AAA2] hover:text-[#F5F7F2]'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    <span className="text-[10px] opacity-75">({opt.count})</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Activity List */}
-            {loadingReplies ? (
-              <div className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-[#0B0D0C] py-10 text-xs text-[#A1AAA2]">
-                <Loader2 size={15} className="animate-spin text-[#B7F34A]" />
-                <span>{t('Loading auto-reply activity...', 'অটো-রিপ্লাই তথ্য লোড হচ্ছে...')}</span>
-              </div>
-            ) : activeActivityTab === 'recent' ? (
-              filteredLogs.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#0B0D0C] px-5 py-9 text-center space-y-2">
-                  <p className="text-sm font-semibold text-[#F5F7F2]">
-                    {t('No recent auto-replies yet', 'এখনো কোনো রিসেন্ট অটো-রিপ্লাই নেই')}
-                  </p>
-                  <p className="text-xs text-[#A1AAA2] max-w-md mx-auto leading-relaxed">
-                    {t(
-                      'As soon as a customer messages your Messenger, comments on your Facebook Page, or texts your WhatsApp—or when you test a message above—every reply will appear here live.',
-                      'কাস্টমার আপনার মেসেঞ্জার, ফেসবুক পেজ কমেন্ট বা হোয়াটসঅ্যাপে মেসেজ করলেই—অথবা উপরে টেস্ট মেসেজ পাঠালেই—প্রতিটি অটো-রিপ্লাই এখানে লাইভ দেখাবে।'
-                    )}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
-                  {filteredLogs.map((entry) => {
-                    const chMeta = getChannelMeta(entry.channel);
-                    return (
-                      <article
-                        key={entry.id}
-                        className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-4 space-y-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-[#171C19] text-xs font-bold text-[#B7F34A]">
-                              {getInitialBadge(entry.senderName)}
-                            </span>
-                            <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-bold text-[#F5F7F2] truncate">
-                                {entry.senderName}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                                <span
-                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${chMeta.badgeClass}`}
-                                >
-                                  {chMeta.icon}
-                                  <span>{chMeta.label}</span>
-                                </span>
-                                {entry.hasImage && (
-                                  <span className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-[#171C19] px-1.5 py-0.5 text-[10px] text-[#D4DBD5]">
-                                    <ImageIcon size={10} className="text-[#B7F34A]" />
-                                    <span>{t('Photo', 'ছবি')}</span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-bold ${
-                                entry.status === 'sent'
-                                  ? 'border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#B7F34A]'
-                                  : 'border-red-500/40 bg-red-950/40 text-red-300'
-                              }`}
-                            >
-                              {entry.status === 'sent' ? (
-                                <CheckCircle2 size={10} />
-                              ) : (
-                                <AlertCircle size={10} />
-                              )}
-                              <span>
-                                {entry.status === 'sent'
-                                  ? t('Replied', 'রিপ্লাই গেছে')
-                                  : t('Failed', 'ব্যর্থ')}
-                              </span>
-                            </span>
-                            <span className="text-[11px] text-[#707A72]">
-                              {formatReplyTimestamp(entry.createdAt, isBangla)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                          <div className="rounded-lg border border-white/[0.07] bg-[#121614] px-3 py-2.5 space-y-1">
-                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#707A72]">
-                              {t('Customer Message', 'কাস্টমারের মেসেজ')}
-                            </span>
-                            <p className="text-xs text-[#D4DBD5] whitespace-pre-wrap break-words leading-relaxed">
-                              {entry.customerMessage || t('[Photo sent]', '[ছবি পাঠিয়েছে]')}
-                            </p>
-                          </div>
-
-                          <div
-                            className={`rounded-lg border px-3 py-2.5 space-y-1 ${
-                              entry.status === 'sent'
-                                ? 'border-[#B7F34A]/25 bg-[#B7F34A]/[0.05]'
-                                : 'border-red-500/25 bg-red-950/20'
-                            }`}
-                          >
-                            <span
-                              className={`block text-[10px] font-semibold uppercase tracking-wide ${
-                                entry.status === 'sent' ? 'text-[#B7F34A]' : 'text-red-300'
-                              }`}
-                            >
-                              {activeBotName} {t('Reply', 'রিপ্লাই')}
-                            </span>
-                            {entry.botReply ? (
-                              <p className="text-xs text-[#F5F7F2] whitespace-pre-wrap break-words leading-relaxed">
-                                {entry.botReply}
-                              </p>
-                            ) : (
-                              <p className="text-xs text-red-200 break-words">
-                                {entry.errorNote ||
-                                  t('Reply could not be delivered.', 'রিপ্লাই পাঠানো যায়নি।')}
-                              </p>
-                            )}
-                            {entry.status === 'failed' && entry.errorNote && entry.botReply && (
-                              <p className="text-[11px] text-red-300 pt-1">{entry.errorNote}</p>
-                            )}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )
-            ) : filteredRecipients.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#0B0D0C] px-5 py-9 text-center space-y-2">
-                <p className="text-sm font-semibold text-[#F5F7F2]">
-                  {t('No contacts replied to yet', 'এখনো কাউকে রিপ্লাই করা হয়নি')}
-                </p>
-                <p className="text-xs text-[#A1AAA2] max-w-md mx-auto leading-relaxed">
-                  {t(
-                    'Everyone who receives an auto-reply from your Mirror Bot will be listed here with their reply count and latest message.',
-                    'আপনার মিরর বট যাদের যাদের অটো-রিপ্লাই দেবে, তাদের সবার নাম, চ্যানেল এবং মোট কতবার রিপ্লাই হয়েছে তা এখানে দেখাবে।'
-                  )}
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto pr-1">
-                {filteredRecipients.map((person) => {
-                  const chMeta = getChannelMeta(person.channel);
-                  return (
-                    <div
-                      key={`${person.channel}_${person.senderId}`}
-                      className="rounded-xl border border-white/[0.09] bg-[#0B0D0C] p-4 space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#B7F34A]/30 bg-[#B7F34A]/10 text-xs font-bold text-[#B7F34A]">
-                            {getInitialBadge(person.senderName)}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-[#F5F7F2] truncate">
-                              {person.senderName}
-                            </p>
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              <span
-                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${chMeta.badgeClass}`}
-                              >
-                                {chMeta.icon}
-                                <span>{chMeta.label}</span>
-                              </span>
-                              <span className="text-[11px] text-[#707A72]">
-                                {formatReplyTimestamp(person.lastRepliedAt, isBangla)}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <span className="rounded-lg border border-[#B7F34A]/30 bg-[#B7F34A]/10 px-2 py-1 text-[11px] font-bold text-[#B7F34A] shrink-0">
-                          {person.replyCount}{' '}
-                          {person.replyCount === 1
-                            ? t('reply', 'রিপ্লাই')
-                            : t('replies', 'রিপ্লাই')}
-                        </span>
-                      </div>
-
-                      <div className="rounded-lg border border-white/[0.07] bg-[#121614] px-3 py-2 space-y-1">
-                        <p className="text-[11px] text-[#A1AAA2] truncate">
-                          <span className="text-[#707A72] font-semibold">
-                            {t('Asked:', 'জিজ্ঞাসা:')}
-                          </span>{' '}
-                          {person.lastCustomerMessage || t('[Photo]', '[ছবি]')}
-                        </p>
-                        <p className="text-xs text-[#F5F7F2] line-clamp-2 leading-relaxed">
-                          <span className="text-[#B7F34A] font-semibold">
-                            {t('Last Reply:', 'সর্বশেষ রিপ্লাই:')}
-                          </span>{' '}
-                          {person.lastBotReply || t('Failed to send', 'পাঠানো যায়নি')}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        );
-      })()}
-
-      {isOwnerAdmin && <MirrorBotAdminDiagnostics />}
+      {activeTab === 'admin' && isOwnerAdmin && (
+        <MirrorBotAdminDiagnostics
+          defaultExpanded
+          callbackUrl={callbackUrl}
+          webhookUrl={webhookUrl}
+          metaOAuthConfigured={metaOAuthConfigured}
+        />
+      )}
     </div>
   );
 
   if (embeddedInVault) {
-    return innerContent;
+    return <div className="text-[#F5F7F2] overflow-x-clip">{innerContent}</div>;
   }
 
   return (
-    <div className="min-h-[75vh] bg-[#0B0D0C] text-[#F5F7F2] px-4 py-10 sm:px-6 lg:px-8">
-      {innerContent}
+    <div className="min-h-screen bg-[#0B0D0C] text-[#F5F7F2] px-3.5 py-5 sm:px-6 sm:py-8 lg:px-8 overflow-x-clip">
+      <div className="mx-auto max-w-4xl">{innerContent}</div>
     </div>
   );
 };

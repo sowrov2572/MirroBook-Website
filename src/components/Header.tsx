@@ -29,13 +29,41 @@ export const Header: React.FC<HeaderProps> = ({
   const isOwner = isVerifiedAdminUser(user);
 
   const navLinks = [
-    { name: t('Services', 'সার্ভিসেস'), href: '#services' },
-    { name: t('Portfolio', 'পোর্টফোলিও'), href: '#portfolio' },
-    { name: t('Founder & Team', 'ফাউন্ডার ও টিম'), href: '/sowrov-hosen' },
-    { name: t('Contact', 'যোগাযোগ'), href: '/contact' },
-    { name: t('Packages', 'প্যাকেজ'), href: '#packages' },
-    { name: t('Plugins & Software', 'প্লাগইন ও সফটওয়্যার'), href: '#plugins-software' },
-    { name: t('Courses & Tutorials', 'কোর্স ও টিউটোরিয়াল'), href: '#tutorials' },
+    {
+      name: t('Services', 'সার্ভিসেস'),
+      mobileName: t('Services', 'সার্ভিসেস'),
+      href: '#services',
+    },
+    {
+      name: t('Portfolio', 'পোর্টফোলিও'),
+      mobileName: t('Portfolio', 'পোর্টফোলিও'),
+      href: '#portfolio',
+    },
+    {
+      name: t('Packages', 'প্যাকেজ'),
+      mobileName: t('Packages', 'প্যাকেজ'),
+      href: '#packages',
+    },
+    {
+      name: t('Software', 'সফটওয়্যার'),
+      mobileName: t('Plugins & Software', 'প্লাগইন ও সফটওয়্যার'),
+      href: '#plugins-software',
+    },
+    {
+      name: t('Courses', 'কোর্স'),
+      mobileName: t('Courses & Tutorials', 'কোর্স ও টিউটোরিয়াল'),
+      href: '#tutorials',
+    },
+    {
+      name: t('Team', 'টিম'),
+      mobileName: t('Founder & Team', 'ফাউন্ডার ও টিম'),
+      href: '/sowrov-hosen',
+    },
+    {
+      name: t('Contact', 'যোগাযোগ'),
+      mobileName: t('Contact', 'যোগাযোগ'),
+      href: '/contact',
+    },
   ];
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
@@ -59,9 +87,9 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full backdrop-blur-xl bg-[#0B0D0C]/85 border-b border-white/[0.09] transition-colors duration-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-2 sm:gap-4">
-        {/* Brand Lockup with MirrorBook Official Icon */}
+    <header className="sticky top-0 z-40 w-full backdrop-blur-xl bg-[#0B0D0C]/90 border-b border-white/[0.09] transition-colors duration-200">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-4">
+        {/* Zone 1: Brand Lockup (single clean line, zero overlap) */}
         <a
           href="/"
           onClick={(e) => {
@@ -72,13 +100,13 @@ export const Header: React.FC<HeaderProps> = ({
               window.location.href = '/';
             }
           }}
-          className="flex items-center gap-2.5 sm:gap-3 group text-left cursor-pointer shrink-0"
+          className="flex items-center gap-2.5 group text-left cursor-pointer shrink-0 min-w-0"
         >
           <img
             src="/icon.png"
             alt="MirrorBook Official Logo"
-            width={36}
-            height={36}
+            width={34}
+            height={34}
             loading="eager"
             decoding="async"
             onError={(e) => {
@@ -87,23 +115,17 @@ export const Header: React.FC<HeaderProps> = ({
                 target.src = '/mirrorbook-logo.png';
               }
             }}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain transition-transform duration-150 group-hover:scale-105"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain shrink-0 transition-transform duration-150 group-hover:scale-105"
           />
-
-          <div className="flex flex-col">
-            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F5F7F2] group-hover:text-[#B7F34A] transition-colors leading-tight whitespace-nowrap">
-              {t('MirrorBook', 'মিরর বুক')}
-            </span>
-            <span className="text-[11px] text-[#A1AAA2] font-normal leading-tight whitespace-nowrap hidden xl:block">
-              {t('Reflecting Creativity', 'রিফ্লেক্টিং ক্রিয়েটিভিটি')}
-            </span>
-          </div>
+          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F5F7F2] group-hover:text-[#B7F34A] transition-colors leading-none whitespace-nowrap">
+            {t('MirrorBook', 'মিরর বুক')}
+          </span>
         </a>
 
-        {/* Desktop Navigation */}
+        {/* Zone 2: Clean Spacious Desktop Navigation (xl+ only to guarantee zero collision/overflow) */}
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-[#121614]/80 border border-white/[0.09] px-1.5 xl:px-2 py-1 rounded-xl min-w-0"
+          className="hidden xl:flex items-center gap-4 2xl:gap-6 shrink-0"
         >
           {navLinks.map((link) => {
             const isCurrent =
@@ -112,33 +134,39 @@ export const Header: React.FC<HeaderProps> = ({
                 link.href === '#plugins-software');
             return (
               <a
-                key={link.name}
+                key={link.href}
                 href={link.href}
                 onClick={(e) => handleLinkClick(e, link.href)}
-                className={`text-[11px] xl:text-xs font-medium px-2 xl:px-3 py-1.5 rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 ${
+                className={`relative py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 ${
                   isCurrent
-                    ? 'text-[#0B0D0C] bg-[#B7F34A] font-semibold'
-                    : 'text-[#A1AAA2] hover:text-[#F5F7F2] hover:bg-white/[0.06]'
+                    ? 'text-[#B7F34A] font-semibold'
+                    : 'text-[#A1AAA2] hover:text-[#F5F7F2]'
                 }`}
               >
-                {link.name}
+                <span>{link.name}</span>
+                {isCurrent && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[#B7F34A]"
+                  />
+                )}
               </a>
             );
           })}
         </nav>
 
-        {/* Action Buttons & User Account Lockup */}
-        <div className="hidden lg:flex items-center gap-2 shrink-0">
+        {/* Zone 3: Desktop Actions & Verified Admin Console */}
+        <div className="hidden xl:flex items-center gap-2 shrink-0">
           {/* Language Switcher: EN / বাংলা */}
           <div
             role="group"
             aria-label="Language switcher"
-            className="flex items-center rounded-xl bg-[#121614] border border-white/[0.09] p-0.5 shrink-0"
+            className="flex items-center rounded-lg bg-[#121614] border border-white/[0.09] p-0.5 shrink-0"
           >
             <button
               type="button"
               onClick={() => setLang('en')}
-              className={`px-2 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+              className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 lang === 'en'
                   ? 'bg-[#B7F34A] text-[#0B0D0C]'
                   : 'text-[#A1AAA2] hover:text-[#F5F7F2]'
@@ -149,7 +177,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setLang('bn')}
-              className={`px-2 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+              className={`px-2 py-1 text-[11px] font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 lang === 'bn'
                   ? 'bg-[#B7F34A] text-[#0B0D0C]'
                   : 'text-[#A1AAA2] hover:text-[#F5F7F2]'
@@ -159,40 +187,40 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </div>
 
-          {/* Studio Owner Console Access */}
+          {/* Studio Owner Console Access — strictly visible ONLY when logged in with Admin Gmail */}
           {isOwner && onOpenAdmin && (
             <button
               type="button"
               onClick={onOpenAdmin}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-semibold text-amber-300 transition-all cursor-pointer whitespace-nowrap shrink-0"
-              title={t('Studio Owner Console', 'স্টুডিও অ্যাডমিন কনসোল')}
+              title={t('Studio Owner Console', 'অ্যাডমিন প্যানেল')}
             >
-              <ShieldAlert size={13} className="text-amber-400" />
-              <span>{t('Studio Console', 'অ্যাডমিন')}</span>
+              <ShieldAlert size={13} className="text-amber-400 shrink-0" />
+              <span>{t('Admin', 'অ্যাডমিন')}</span>
             </button>
           )}
 
-          {/* Customer Account / Vault Button */}
+          {/* Customer Account / Sign In */}
           {user ? (
             <button
               type="button"
               onClick={onOpenVault}
               className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#171C19] hover:bg-[#1E2521] border border-white/[0.09] hover:border-[#B7F34A]/40 text-xs text-[#F5F7F2] transition-all cursor-pointer group whitespace-nowrap shrink-0"
-              title={t('Creator Vault & Downloads', 'আমার ভল্ট ও ডাউনলোড')}
+              title={t('My Account', 'আমার অ্যাকাউন্ট')}
             >
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
                   alt={user.displayName || 'User'}
-                  className="w-6 h-6 rounded-lg object-cover border border-[#B7F34A]/60"
+                  className="w-6 h-6 rounded-lg object-cover border border-[#B7F34A]/60 shrink-0"
                 />
               ) : (
-                <div className="w-6 h-6 rounded-lg bg-[#B7F34A] text-[#0B0D0C] text-[10px] font-bold flex items-center justify-center">
+                <div className="w-6 h-6 rounded-lg bg-[#B7F34A] text-[#0B0D0C] text-[10px] font-bold flex items-center justify-center shrink-0">
                   {(user.displayName || user.email || 'U')[0].toUpperCase()}
                 </div>
               )}
               <span className="font-medium group-hover:text-[#B7F34A] transition-colors">
-                {t('My Account', 'আমার অ্যাকাউন্ট')}
+                {t('Account', 'অ্যাকাউন্ট')}
               </span>
               {purchaseCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-md bg-[#B7F34A] text-[#0B0D0C] text-[10px] font-bold tabular-nums leading-none">
@@ -206,7 +234,7 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={onSignIn}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl glossy-btn-secondary text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
             >
-              <UserIcon size={13} className="text-[#B7F34A]" />
+              <UserIcon size={13} className="text-[#B7F34A] shrink-0" />
               <span>{t('Sign In', 'সাইন ইন')}</span>
             </button>
           )}
@@ -214,15 +242,15 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onStartProject}
-            className="px-4 py-2 text-xs glossy-btn rounded-xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3.5 py-2 text-xs glossy-btn rounded-xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span>{t('Start a Project', 'প্রজেক্ট শুরু করুন')}</span>
-            <ArrowRight size={13} />
+            <span>{t('Start Project', 'প্রজেক্ট শুরু')}</span>
+            <ArrowRight size={13} className="shrink-0" />
           </button>
         </div>
 
-        {/* Mobile Quick Language, Account & Menu Toggle */}
-        <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+        {/* Mobile & Tablet (< xl) Quick Language, Account & Menu Toggle */}
+        <div className="flex xl:hidden items-center gap-1.5 shrink-0">
           <div
             role="group"
             aria-label="Mobile language switcher"
@@ -252,8 +280,9 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenVault}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#171C19] border border-white/[0.09] text-[#B7F34A] cursor-pointer"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl bg-[#171C19] border border-white/[0.09] text-[#B7F34A] cursor-pointer"
               title={t('My Account', 'আমার অ্যাকাউন্ট')}
+              aria-label={t('My Account', 'আমার অ্যাকাউন্ট')}
             >
               <FolderDown size={18} />
             </button>
@@ -261,8 +290,9 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onSignIn}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#171C19] border border-white/[0.09] text-[#F5F7F2] cursor-pointer"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl bg-[#171C19] border border-white/[0.09] text-[#F5F7F2] cursor-pointer"
               title={t('Sign In', 'সাইন ইন')}
+              aria-label={t('Sign In', 'সাইন ইন')}
             >
               <UserIcon size={18} />
             </button>
@@ -271,7 +301,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#A1AAA2] hover:text-[#F5F7F2] hover:bg-white/[0.05] transition-colors cursor-pointer"
+            className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-xl text-[#A1AAA2] hover:text-[#F5F7F2] hover:bg-white/[0.05] transition-colors cursor-pointer"
             aria-label="Toggle menu"
           >
             {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
@@ -279,9 +309,9 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Mobile Menu Dropdown */}
+      {/* Mobile & Tablet Menu Drawer (< xl) */}
       {mobileMenuOpen && (
-        <div className="lg:hidden max-h-[calc(100dvh-4.5rem)] overflow-y-auto overscroll-contain border-b border-white/[0.09] bg-[#121614]/98 backdrop-blur-2xl px-4 sm:px-6 py-4 space-y-4">
+        <div className="xl:hidden max-h-[calc(100dvh-4.5rem)] overflow-y-auto overscroll-contain border-b border-white/[0.09] bg-[#121614]/98 backdrop-blur-2xl px-4 sm:px-6 py-4 space-y-4">
           <div className="flex flex-col space-y-1">
             {navLinks.map((link) => {
               const isCurrent =
@@ -290,7 +320,7 @@ export const Header: React.FC<HeaderProps> = ({
                   link.href === '#plugins-software');
               return (
                 <a
-                  key={link.name}
+                  key={link.href}
                   href={link.href}
                   onClick={(e) => {
                     setMobileMenuOpen(false);
@@ -302,7 +332,7 @@ export const Header: React.FC<HeaderProps> = ({
                       : 'text-[#A1AAA2] hover:text-[#F5F7F2] hover:bg-white/[0.05]'
                   }`}
                 >
-                  {link.name}
+                  {link.mobileName}
                 </a>
               );
             })}
@@ -319,7 +349,7 @@ export const Header: React.FC<HeaderProps> = ({
                 className="w-full min-h-[44px] py-2.5 text-center text-xs font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded-xl flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ShieldAlert size={14} className="text-amber-400" />
-                <span>{t('Studio Owner Console', 'স্টুডিও অ্যাডমিন কনসোল')}</span>
+                <span>{t('Studio Owner Console', 'অ্যাডমিন প্যানেল')}</span>
               </button>
             )}
 

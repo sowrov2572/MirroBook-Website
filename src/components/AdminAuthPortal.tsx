@@ -3,7 +3,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Loader2,
-  ArrowLeft,
   LogOut,
   Users,
   ShoppingCart,
@@ -67,7 +66,6 @@ export const AdminAuthPortal: React.FC<AdminAuthPortalProps> = ({
   user,
   authReady,
   onNavigate,
-  onAdminGoogleSignIn,
   onSignOut,
   orders,
   customers,
@@ -89,8 +87,6 @@ export const AdminAuthPortal: React.FC<AdminAuthPortalProps> = ({
   adminActivityLogs = [],
   onUpdateMirrorPOSStatus,
 }) => {
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [isConsoleModalOpen, setIsConsoleModalOpen] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState<'orders' | 'mirrorpos' | 'products' | 'automation'>('orders');
@@ -102,12 +98,10 @@ export const AdminAuthPortal: React.FC<AdminAuthPortalProps> = ({
   const isAdmin = isVerifiedAdminUser(user);
 
   useEffect(() => {
-    document.title = isAdmin
-      ? 'Studio Admin Console | MirrorBook'
-      : mode === 'login'
-      ? 'Admin Portal Sign In | MirrorBook'
-      : 'Access Denied | MirrorBook';
-  }, [isAdmin, mode]);
+    if (isAdmin) {
+      document.title = 'Studio Admin Console | MirrorBook';
+    }
+  }, [isAdmin]);
 
   // Redirect verified admin away from /admin/login to /admin
   useEffect(() => {
@@ -116,155 +110,20 @@ export const AdminAuthPortal: React.FC<AdminAuthPortalProps> = ({
     }
   }, [authReady, mode, isAdmin, onNavigate]);
 
-  const handleAdminSignInClick = async () => {
-    setErrorMsg(null);
-    setIsLoading(true);
-    try {
-      await onAdminGoogleSignIn();
-    } catch (err: unknown) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Admin authentication failed.'
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   if (!authReady) {
     return (
       <section className="min-h-[calc(100vh-140px)] flex items-center justify-center bg-[#0B0D0C] px-4 overflow-x-clip">
         <div className="flex items-center gap-3 text-xs text-[#A1AAA2]">
           <Loader2 size={18} className="animate-spin text-[#B7F34A]" />
-          <span>Verifying session permissions...</span>
+          <span>Loading...</span>
         </div>
       </section>
     );
   }
 
-  // Case 1: Signed in as unauthorized customer attempting /admin (or /admin/login)
-  if (user && !isAdmin) {
-    return (
-      <section className="min-h-[calc(100vh-140px)] flex items-center justify-center px-4 py-10 sm:py-16 bg-[#0B0D0C] overflow-x-clip">
-        <div className="max-w-md w-full glossy-card border border-red-500/30 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)]">
-          <div className="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/40 text-red-400 mx-auto flex items-center justify-center">
-            <ShieldAlert size={28} />
-          </div>
-          <div className="space-y-2">
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-[#F5F7F2]">Access Denied</h1>
-            <p className="text-xs text-[#A1AAA2] leading-relaxed">
-              Your current account (<strong className="text-[#F5F7F2] break-all">{user.email}</strong>) is a customer account and does not have MirrorBook Administrator permissions.
-            </p>
-          </div>
-          <div className="flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={() => onNavigate('/account')}
-              className="glossy-btn w-full min-h-[44px] py-3 text-xs font-bold rounded-xl cursor-pointer"
-            >
-              Go to Customer Dashboard
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await onSignOut();
-                onNavigate('/admin/login');
-              }}
-              className="glossy-btn-secondary w-full min-h-[44px] py-2.5 text-xs font-semibold rounded-xl cursor-pointer"
-            >
-              Sign Out &amp; Switch Account
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/')}
-              className="w-full min-h-[44px] py-2 text-xs text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
-            >
-              Return Home
-            </button>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  // Case 2: Unauthenticated visitor on /admin or /admin/login -> Show Dedicated Admin Login
-  if (!user || mode === 'login') {
-    return (
-      <section className="min-h-[calc(100vh-140px)] flex items-center justify-center px-4 py-10 sm:py-16 bg-[#0B0D0C] overflow-x-clip">
-        <div className="max-w-md w-full space-y-5">
-          <button
-            type="button"
-            onClick={() => onNavigate('/')}
-            className="inline-flex items-center gap-2 text-xs text-[#A1AAA2] hover:text-[#B7F34A] cursor-pointer min-h-[44px]"
-          >
-            <ArrowLeft size={14} />
-            <span>Back to MirrorBook</span>
-          </button>
-
-          <div className="glossy-card rounded-2xl p-6 sm:p-8 space-y-6 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)]">
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-[#B7F34A]/15 border border-[#B7F34A]/35 text-[#B7F34A] flex items-center justify-center shrink-0">
-                <ShieldCheck size={24} />
-              </div>
-              <div className="min-w-0">
-                <h1 className="font-display text-lg font-bold text-[#F5F7F2]">
-                  MirrorBook Admin Console
-                </h1>
-                <p className="text-xs text-[#A1AAA2]">
-                  Restricted Studio Owner Google Authentication
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-[#A1AAA2] leading-relaxed">
-              Administrator sessions are cryptographically verified via Firebase Google Sign-In and backend token verification. Unauthorized accounts are denied automatically.
-            </p>
-
-            {errorMsg && (
-              <div className="p-3 rounded-xl bg-red-950/40 border border-red-800 text-red-200 text-xs flex items-start gap-2">
-                <ShieldAlert size={15} className="shrink-0 text-red-400 mt-0.5" />
-                <p className="text-[11px] leading-relaxed">{errorMsg}</p>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleAdminSignInClick}
-              disabled={isLoading}
-              className="w-full min-h-[44px] py-3.5 px-4 bg-[#F5F7F2] hover:bg-white text-[#0B0D0C] font-semibold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60"
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 size={16} className="animate-spin text-[#0B0D0C]" />
-                  <span>Verifying Studio Owner...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                    />
-                  </svg>
-                  <span>Sign In with Owner Google Account</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      </section>
-    );
+  // Strictly invisible to anyone who is not logged in with the verified Admin Gmail
+  if (!user || !isAdmin) {
+    return null;
   }
 
   // Case 3: Verified Studio Owner Dashboard (/admin)
@@ -369,7 +228,7 @@ export const AdminAuthPortal: React.FC<AdminAuthPortalProps> = ({
               type="button"
               onClick={async () => {
                 await onSignOut();
-                onNavigate('/admin/login');
+                onNavigate('/');
               }}
               className="flex-1 sm:flex-none min-h-[44px] px-4 py-2.5 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
             >

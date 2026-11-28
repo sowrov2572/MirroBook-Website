@@ -473,7 +473,14 @@ export default function App() {
     };
   }, [isAdminVerified]);
 
-  // 5. History Popstate, Hash & Admin Keyboard Shortcut (Routes to /admin with RBAC protection)
+  // Redirect anyone who is NOT the verified admin Gmail away from /admin and /admin/login
+  useEffect(() => {
+    if (authReady && !isAdminVerified && (currentPath === '/admin' || currentPath === '/admin/login')) {
+      navigateTo('/');
+    }
+  }, [authReady, isAdminVerified, currentPath, navigateTo]);
+
+  // 5. History Popstate, Hash & Admin Keyboard Shortcut (Strictly gated to verified Admin Gmail)
   useEffect(() => {
     const handlePopState = () => {
       const next = resolveRouteFromLocation();
@@ -482,13 +489,18 @@ export default function App() {
     };
 
     const handleHash = () => {
-      if (window.location.hash === '#admin-studio' || window.location.hash === '#admin') {
+      if (isAdminVerified && (window.location.hash === '#admin-studio' || window.location.hash === '#admin')) {
         navigateTo('/admin');
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'A' || e.key === 'a')) {
+      if (
+        isAdminVerified &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        (e.key === 'A' || e.key === 'a')
+      ) {
         e.preventDefault();
         navigateTo('/admin');
       }
@@ -504,7 +516,7 @@ export default function App() {
       window.removeEventListener('hashchange', handleHash);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [navigateTo]);
+  }, [navigateTo, isAdminVerified, lang]);
 
   // Ensure canonical featured products (MirrorPOS, Video Editing Fundamentals) are always available
   // if not yet seeded in Firestore, while preserving any Firestore edits or status changes
@@ -1164,9 +1176,11 @@ export default function App() {
               }
             }}
           />
-        ) : currentPath === '/admin/login' || currentPath === '/admin' ? (
+        ) : (currentPath === '/admin/login' || currentPath === '/admin') && !authReady ? (
+          <div className="min-h-[60vh] bg-[#0B0D0C]" />
+        ) : (currentPath === '/admin/login' || currentPath === '/admin') && isAdminVerified ? (
           <AdminAuthPortal
-            mode={currentPath === '/admin/login' ? 'login' : 'dashboard'}
+            mode="dashboard"
             user={user}
             authReady={authReady}
             onNavigate={navigateTo}
