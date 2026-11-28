@@ -32,6 +32,7 @@ interface MirrorBotBusinessSetupProps {
   onSuggestBotNames: () => void;
   savingBusiness: boolean;
   businessDirty: boolean;
+  botNameSyncState?: 'idle' | 'syncing' | 'synced';
   onSaveBusiness: (e: React.FormEvent) => void;
   knowledgeSlot: React.ReactNode;
 }
@@ -58,6 +59,7 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
   onSuggestBotNames,
   savingBusiness,
   businessDirty,
+  botNameSyncState = 'idle',
   onSaveBusiness,
   knowledgeSlot,
 }) => {
@@ -153,6 +155,25 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
               placeholder={t('e.g. Mira, Support Assistant', 'যেমন: মীরা, সাপোর্ট অ্যাসিস্ট্যান্ট')}
               className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
             />
+            <p className="mt-1.5 text-[11px] text-[#7E8880]">
+              {botNameSyncState === 'syncing' ? (
+                <span className="text-[#B7F34A]">
+                  {t('Syncing new bot name to AI...', 'নতুন বটের নাম এআই-তে সেট হচ্ছে...')}
+                </span>
+              ) : botNameSyncState === 'synced' ? (
+                <span className="text-[#B7F34A]">
+                  {t(
+                    'Updated! AI now uses this name automatically.',
+                    'সেট হয়ে গেছে! এআই এখন অটোমেটিক এই নামেই রিপ্লাই দেবে।'
+                  )}
+                </span>
+              ) : (
+                t(
+                  'Changing this name automatically updates your live AI assistant.',
+                  'নাম পরিবর্তন করলেই অটোমেটিক আপনার এআই এই নামে সেট হয়ে যাবে।'
+                )
+              )}
+            </p>
             {suggestedNames.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {suggestedNames.map((name) => (

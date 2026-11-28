@@ -13,6 +13,7 @@ import {
   clearReplyLogsForTenant,
   getReplyLogsForTenant,
   getWorkspaceByUid,
+  isGmailCaller,
   recordReplyLog,
   sanitizeKnowledgeItems,
   verifyCallerAuth,
@@ -36,6 +37,16 @@ export async function processMetaRepliesGet(authorizationHeader?: string): Promi
     return {
       status: 401,
       data: { success: false, error: 'Please sign in to view your auto-reply activity.' },
+    };
+  }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন। (A Gmail account is required to access Mirror Bot.)',
+      },
     };
   }
 
@@ -63,6 +74,16 @@ export async function processMetaRepliesPost(
     return {
       status: 401,
       data: { success: false, error: 'Please sign in to manage auto-reply activity.' },
+    };
+  }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন। (A Gmail account is required to use Mirror Bot.)',
+      },
     };
   }
 

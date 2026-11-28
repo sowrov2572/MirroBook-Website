@@ -1,6 +1,7 @@
 import {
   createOAuthState,
   getGraphApiVersion,
+  isGmailCaller,
   resolveMetaCallbackUrl,
   sanitizeOAuthReturnPath,
   verifyCallerAuth,
@@ -67,6 +68,18 @@ export async function processMetaOAuthUrl(params: {
       },
     };
   }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        configured: false,
+        channel,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে লগইন করুন। (A Gmail account is required to connect channels in Mirror Bot.)',
+      },
+    };
+  }
 
   const callbackUrl = resolveMetaCallbackUrl(params.requestOrigin);
   const returnPath = sanitizeOAuthReturnPath(params.returnPath);
@@ -92,9 +105,16 @@ export async function processMetaOAuthUrl(params: {
     redirect_uri: callbackUrl,
     state,
     response_type: 'code',
-    scope: CHANNEL_SCOPES[channel],
     auth_type: 'rerequest',
   });
+
+  const waConfigId = (process.env.META_WHATSAPP_CONFIG_ID || '').trim();
+  if (channel === 'whatsapp' && waConfigId) {
+    oauthParams.set('config_id', waConfigId);
+    oauthParams.set('override_default_response_type', 'true');
+  } else {
+    oauthParams.set('scope', CHANNEL_SCOPES[channel]);
+  }
 
   const graphVersion = getGraphApiVersion();
   const url = `https://www.facebook.com/${graphVersion}/dialog/oauth?${oauthParams.toString()}`;

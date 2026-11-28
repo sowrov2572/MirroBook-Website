@@ -3,8 +3,8 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  Database,
-  ShieldCheck,
+  Loader2,
+  Lock,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -15,6 +15,7 @@ import {
   MirrorBotKnowledgeCategory,
   MirrorBotKnowledgeItem,
   MirrorBotVaultWorkspace,
+  isGmailAccountUser,
   isVerifiedAdminUser,
 } from '../types';
 import {
@@ -52,6 +53,7 @@ export interface MirrorBotPageProps {
   vaultWorkspace: MirrorBotVaultWorkspace | null;
   onNavigateHome: () => void;
   onStartProject?: () => void;
+  onGoogleSignIn?: () => Promise<void>;
   onRequireSignUp: () => void;
   onRequireSignIn: () => void;
   onOpenVaultMirrorBot: () => void;
@@ -133,6 +135,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   user,
   vaultWorkspace,
   onNavigateHome,
+  onGoogleSignIn,
   onRequireSignUp,
   onRequireSignIn,
   embeddedInVault = false,
@@ -149,6 +152,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [togglingAutoReply, setTogglingAutoReply] = useState(false);
   const [pendingSelection, setPendingSelection] = useState<PendingSelection | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [gateAuthError, setGateAuthError] = useState<string | null>(null);
 
   // Advanced manual WhatsApp connect state (collapsed by default)
   const [showDirectWaForm, setShowDirectWaForm] = useState(false);
@@ -172,6 +177,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [editWorkPoints, setEditWorkPoints] = useState<string[]>(['']);
   const [businessDirty, setBusinessDirty] = useState(false);
   const [savingBusiness, setSavingBusiness] = useState(false);
+  const [botNameSyncState, setBotNameSyncState] = useState<'idle' | 'syncing' | 'synced'>('idle');
   const [suggestingNames, setSuggestingNames] = useState(false);
   const [suggestedNames, setSuggestedNames] = useState<string[]>([]);
 
@@ -238,6 +244,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [clearingLogs, setClearingLogs] = useState(false);
 
   const isOwnerAdmin = isVerifiedAdminUser(user);
+  const hasGmailAccess = isGmailAccountUser(user);
   const currentOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'https://mirrorbook.site';
   const callbackUrl = `${currentOrigin}/api/mirrorbot/meta-callback`;
@@ -499,12 +506,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     JSON.stringify(vaultWorkspace?.aiPersonality || {}),
   ]);
 
-  // Activate Vault workspace & fetch status/knowledge/replies on sign-in
+  // Activate Vault workspace & fetch status/knowledge/replies on Gmail sign-in
   useEffect(() => {
     if (!embeddedInVault) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
-    if (!user) {
+    if (!user || !hasGmailAccess) {
       setLoadingStatus(false);
       setLoadingReplies(false);
       return;
@@ -519,11 +526,88 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }, 20000);
 
     return () => window.clearInterval(pollId);
-  }, [user?.uid]);
+  }, [user?.uid, hasGmailAccess]);
+
+  // Auto-sync Bot Name to live AI whenever user changes it (so AI adopts the new name automatically)
+  useEffect(() => {
+    if (!user || !hasGmailAccess || !auth.currentUser || !businessDirty) return;
+    const trimmedBot = editBotName.trim();
+    const savedBot = (
+      vaultWorkspace?.businessIdentity?.botName ||
+      vaultWorkspace?.botName ||
+      backendWorkspace?.businessIdentity?.botName ||
+      backendWorkspace?.botName ||
+      ''
+    ).trim();
+    if (!trimmedBot || trimmedBot === savedBot) return;
+
+    const resolvedBizName = (
+      editBusinessName.trim() ||
+      vaultWorkspace?.businessIdentity?.businessName ||
+      vaultWorkspace?.businessName ||
+      backendWorkspace?.businessName ||
+      backendWorkspace?.facebookPage?.pageName ||
+      'My Business'
+    ).trim();
+
+    setBotNameSyncState('syncing');
+    const timer = window.setTimeout(async () => {
+      try {
+        const nextIdentity = sanitizeVaultBusinessIdentity({
+          businessName: resolvedBizName,
+          businessDescription: editBusinessDescription,
+          websiteUrl: editWebsiteUrl,
+          businessCategory: editBusinessCategory,
+          contactInformation: editContactInformation,
+          botName: trimmedBot,
+          botDescription: editBotDescription,
+        });
+        const cleanedPoints = editWorkPoints.map((p) => p.trim()).filter(Boolean).slice(0, 8);
+        const currentAutoReply =
+          vaultWorkspace?.autoReplyEnabled ?? backendWorkspace?.autoReplyEnabled ?? true;
+
+        await saveMirrorBotWorkspaceToVault(user.uid, {
+          businessName: nextIdentity.businessName,
+          botName: nextIdentity.botName,
+          workPoints: cleanedPoints,
+          autoReplyEnabled: currentAutoReply,
+          businessIdentity: nextIdentity,
+          aiPersonality,
+        });
+
+        const headers = await getBearerHeaders();
+        if (headers.Authorization) {
+          const res = await fetch('/api/mirrorbot/meta-connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              action: 'save_profile',
+              businessName: nextIdentity.businessName,
+              botName: nextIdentity.botName,
+              websiteUrl: nextIdentity.websiteUrl,
+              workPoints: cleanedPoints,
+              autoReplyEnabled: currentAutoReply,
+              businessIdentity: nextIdentity,
+              aiPersonality,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.workspace) {
+            mergeBackendWorkspace(data.workspace, 'status');
+          }
+        }
+        setBotNameSyncState('synced');
+      } catch {
+        setBotNameSyncState('idle');
+      }
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [editBotName, businessDirty, user?.uid, hasGmailAccess]);
 
   // Deduplicated background sync of Vault workspace to backend live webhook store
   useEffect(() => {
-    if (!user || !auth.currentUser || !vaultWorkspace) return;
+    if (!user || !hasGmailAccess || !auth.currentUser || !vaultWorkspace) return;
     const payload = {
       action: 'save_profile',
       businessName: vaultWorkspace.businessName,
@@ -744,11 +828,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     window.addEventListener('storage', handleStorage);
     consumeStoredOAuthResult();
 
-    if (user && auth.currentUser && typeof window !== 'undefined') {
+    if (user && hasGmailAccess && auth.currentUser && typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const oauthStatus = urlParams.get('meta_oauth_status');
       const oauthChannel = (urlParams.get('meta_oauth_channel') as MetaChannel) || 'whatsapp';
       const oauthSession = (urlParams.get('meta_oauth_session') || '').trim();
+      const oauthCode = (urlParams.get('meta_oauth_code') || '').trim();
       const oauthError = (urlParams.get('meta_oauth_error') || '').trim();
 
       if (oauthStatus) {
@@ -759,6 +844,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           void processOAuthPayload({
             type: 'MIRRORBOT_META_OAUTH_ERROR',
             channel: oauthChannel,
+            code: oauthCode || undefined,
             error: oauthError,
           });
         } else if (oauthStatus === 'connected') {
@@ -814,13 +900,42 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   }, [user?.uid]);
 
   const handleConnectChannel = async (channel: MetaChannel) => {
-    if (!user || !auth.currentUser) {
+    if (!user || !auth.currentUser || !hasGmailAccess) {
       onRequireSignUp();
       return;
     }
 
     setConnectingChannel(channel);
     setNotice(null);
+
+    // On mobile browsers popups are frequently blocked or lose opener state; use direct same-tab redirect.
+    const isMobileBrowser =
+      typeof window !== 'undefined' &&
+      (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth < 768);
+
+    // On desktop, open the popup SYNCHRONOUSLY before any await so the browser never blocks it.
+    let popup: Window | null = null;
+    if (!isMobileBrowser && typeof window !== 'undefined') {
+      popup = window.open(
+        'about:blank',
+        `mirrorbot_meta_${channel}`,
+        'width=620,height=720,scrollbars=yes'
+      );
+      if (popup) {
+        try {
+          popup.document.title = 'Mirror Bot · Connecting...';
+          popup.document.body.style.cssText =
+            'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0B0D0C;color:#F5F7F2;font-family:system-ui,sans-serif;font-size:14px;';
+          popup.document.body.textContent =
+            channel === 'whatsapp'
+              ? 'Opening WhatsApp Business login...'
+              : 'Opening Facebook login...';
+        } catch {
+          // Cross-origin or restricted blank document
+        }
+      }
+    }
+
     try {
       const headers = await getBearerHeaders();
       const returnPath =
@@ -834,6 +949,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       const data = await res.json().catch(() => null);
 
       if (!data?.configured || !data?.url) {
+        if (popup && !popup.closed) {
+          try {
+            popup.close();
+          } catch {
+            // Ignore
+          }
+        }
         setConnectingChannel(null);
         setNotice({
           type: 'error',
@@ -847,26 +969,16 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         return;
       }
 
-      const popup = window.open(
-        data.url,
-        `mirrorbot_meta_${channel}`,
-        'width=620,height=720,scrollbars=yes'
-      );
-
-      if (!popup) {
-        setConnectingChannel(null);
-        setNotice({
-          type: 'error',
-          text: t(
-            'Your browser blocked the login popup. Please allow popups and try again.',
-            'আপনার ব্রাউজার লগইন পপআপ ব্লক করেছে। পপআপ অ্যালাউ করে আবার চেষ্টা করুন।'
-          ),
-        });
+      if (popup && !popup.closed) {
+        popup.location.href = data.url;
+      } else {
+        // Mobile or popup-blocked browser: cleanly navigate in the same tab (callback returns automatically)
+        window.location.assign(data.url);
         return;
       }
 
       const pollTimer = window.setInterval(() => {
-        if (popup.closed) {
+        if (!popup || popup.closed) {
           window.clearInterval(pollTimer);
           setConnectingChannel((curr) => (curr === channel ? null : curr));
           window.setTimeout(() => {
@@ -887,6 +999,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         }
       }, 600);
     } catch (err: any) {
+      if (popup && !popup.closed) {
+        try {
+          popup.close();
+        } catch {
+          // Ignore
+        }
+      }
       setConnectingChannel(null);
       setNotice({
         type: 'error',
@@ -1242,6 +1361,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           businessIdentity: nextIdentity,
           aiPersonality,
         });
+        setBackendWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                businessName: nextIdentity.businessName,
+                botName: nextIdentity.botName,
+                workPoints: cleanedPoints,
+                businessIdentity: nextIdentity,
+                aiPersonality,
+              }
+            : prev
+        );
       } else {
         await saveMirrorBotWorkspaceToVault(user.uid, {
           businessName: nextIdentity.businessName,
@@ -1280,9 +1411,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         setWebsiteUrlInput(nextIdentity.websiteUrl);
       }
       setBusinessDirty(false);
+      setBotNameSyncState('synced');
       setNotice({
         type: 'success',
-        text: t('Business info saved!', 'ব্যবসার তথ্য সেভ হয়েছে!'),
+        text: t(
+          `Saved! Your AI assistant is now live as "${nextIdentity.botName}".`,
+          `সেভ হয়েছে! আপনার এআই এখন "${nextIdentity.botName}" নামে লাইভ কাজ করবে।`
+        ),
       });
     } catch (err: any) {
       setNotice({
@@ -1359,8 +1494,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           knowledgeText: nextText,
           knowledgeItems: nextItems,
           autoLearnKnowledge: nextAutoLearn,
-          businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
-          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot',
+          businessName:
+            editBusinessName.trim() ||
+            vaultWorkspace?.businessName ||
+            backendWorkspace?.businessName ||
+            'My Business',
+          botName:
+            editBotName.trim() ||
+            vaultWorkspace?.businessIdentity?.botName ||
+            vaultWorkspace?.botName ||
+            backendWorkspace?.businessIdentity?.botName ||
+            backendWorkspace?.botName ||
+            'AI Assistant',
           workPoints:
             vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
               ? vaultWorkspace.workPoints
@@ -1416,8 +1561,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           knowledgeText,
           knowledgeItems,
           autoLearnKnowledge,
-          businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
-          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot',
+          businessName:
+            editBusinessName.trim() ||
+            vaultWorkspace?.businessName ||
+            backendWorkspace?.businessName ||
+            'My Business',
+          botName:
+            editBotName.trim() ||
+            vaultWorkspace?.businessIdentity?.botName ||
+            vaultWorkspace?.botName ||
+            backendWorkspace?.businessIdentity?.botName ||
+            backendWorkspace?.botName ||
+            'AI Assistant',
           workPoints:
             vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
               ? vaultWorkspace.workPoints
@@ -1475,8 +1630,18 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           knowledgeText,
           knowledgeItems,
           autoLearnKnowledge,
-          businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
-          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot',
+          businessName:
+            editBusinessName.trim() ||
+            vaultWorkspace?.businessName ||
+            backendWorkspace?.businessName ||
+            'My Business',
+          botName:
+            editBotName.trim() ||
+            vaultWorkspace?.businessIdentity?.botName ||
+            vaultWorkspace?.botName ||
+            backendWorkspace?.businessIdentity?.botName ||
+            backendWorkspace?.botName ||
+            'AI Assistant',
           workPoints:
             vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
               ? vaultWorkspace.workPoints
@@ -1973,19 +2138,40 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Unauthenticated clean gate
-  if (!user) {
+  // Step 1 Gate: Require MirrorBook account created/signed-in with Gmail
+  if (!user || !hasGmailAccess) {
+    const handleGateGoogleClick = async () => {
+      if (!onGoogleSignIn) {
+        onRequireSignUp();
+        return;
+      }
+      setGateAuthError(null);
+      setGoogleSigningIn(true);
+      try {
+        await onGoogleSignIn();
+      } catch (err: any) {
+        setGateAuthError(
+          err?.message ||
+            t('Google sign-in failed. Please try again.', 'গুগল সাইন ইন ব্যর্থ হয়েছে। আবার চেষ্টা করুন।')
+        );
+      } finally {
+        setGoogleSigningIn(false);
+      }
+    };
+
     return (
-      <div className="min-h-[75vh] bg-[#0B0D0C] text-[#F5F7F2] px-4 py-12 sm:px-6 lg:px-8 flex items-center justify-center">
-        <div className="w-full max-w-md rounded-xl border border-white/[0.09] bg-[#121614] p-6 sm:p-7 space-y-5">
-          <button
-            type="button"
-            onClick={onNavigateHome}
-            className="inline-flex items-center gap-1.5 text-xs text-[#9AA49C] hover:text-[#B7F34A] transition-colors cursor-pointer"
-          >
-            <ArrowLeft size={13} />
-            <span>{t('Back to MirrorBook', 'মিরর বুকে ফিরে যান')}</span>
-          </button>
+      <div className="min-h-[75vh] bg-[#0B0D0C] text-[#F5F7F2] px-4 py-10 sm:px-6 lg:px-8 flex items-center justify-center">
+        <div className="w-full max-w-md rounded-xl border border-white/[0.09] bg-[#121614] p-5 sm:p-7 space-y-5">
+          {!embeddedInVault && (
+            <button
+              type="button"
+              onClick={onNavigateHome}
+              className="inline-flex items-center gap-1.5 text-xs text-[#9AA49C] hover:text-[#B7F34A] transition-colors cursor-pointer"
+            >
+              <ArrowLeft size={13} />
+              <span>{t('Back to MirrorBook', 'মিরর বুকে ফিরে যান')}</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-3">
             <img
@@ -2002,55 +2188,118 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                 {t('Mirror Bot', 'মিরর বট')}
               </h1>
               <p className="text-xs text-[#9AA49C]">
-                {t('24/7 AI Auto-Reply for Business', 'ব্যবসার জন্য ২৪/৭ এআই অটো-রিপ্লাই')}
+                {t('Gmail Account Required', 'জিমেইল অ্যাকাউন্ট প্রয়োজন')}
               </p>
             </div>
           </div>
 
-          <p className="text-sm text-[#D4DBD5] leading-relaxed">
-            {t(
-              'Sign in to connect your Facebook Page & WhatsApp, add your business info, and let Mirror Bot reply to customers automatically.',
-              'সাইন ইন করে আপনার ফেসবুক পেজ ও হোয়াটসঅ্যাপ কানেক্ট করুন, ব্যবসার তথ্য দিন এবং কাস্টমারদের ২৪/৭ অটোমেটিক রিপ্লাই চালু করুন।'
+          {user && !hasGmailAccess ? (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200 leading-relaxed">
+              {t(
+                `You are currently signed in with ${user.email || 'a non-Gmail account'}. Please sign in with a Gmail account to access Mirror Bot.`,
+                `আপনি বর্তমানে ${user.email || 'অন্য ইমেইল'} দিয়ে লগইন আছেন। মিরর বট ব্যবহার করতে অনুগ্রহ করে আপনার Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন।`
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-[#D4DBD5] leading-relaxed">
+              {t(
+                'Create or sign in to your MirrorBook account using Gmail first. After signing in, connect your Facebook Page or WhatsApp Business to start using Mirror Bot.',
+                'মিরর বট ব্যবহার করতে প্রথমে আপনার Gmail দিয়ে মিরর বুকে অ্যাকাউন্ট তৈরি বা সাইন ইন করুন। এরপর ফেসবুক পেজ বা হোয়াটসঅ্যাপ বিজনেস কানেক্ট করে অটো-রিপ্লাই চালু করুন।'
+              )}
+            </p>
+          )}
+
+          {/* Clean 3-Step Journey */}
+          <ol className="space-y-2.5 text-xs text-[#C6CEC8] border-y border-white/[0.07] py-4">
+            <li className="flex items-center gap-2.5">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#B7F34A] text-[11px] font-bold text-[#0B0D0C]">
+                1
+              </span>
+              <span className="font-medium text-[#F5F7F2]">
+                {t('Create / Sign in with Gmail on MirrorBook', 'জিমেইল দিয়ে মিরর বুকে অ্যাকাউন্ট করুন')}
+              </span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/[0.16] text-[11px] font-semibold text-[#9AA49C]">
+                2
+              </span>
+              <span>
+                {t('Connect Facebook Page or WhatsApp Business', 'ফেসবুক পেজ বা হোয়াটসঅ্যাপ বিজনেস কানেক্ট করুন')}
+              </span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/[0.16] text-[11px] font-semibold text-[#9AA49C]">
+                3
+              </span>
+              <span>
+                {t('Customize bot name & activate 24/7 AI replies', 'বটের নাম ও তথ্য সেট করে ২৪/৭ অটো-রিপ্লাই চালান')}
+              </span>
+            </li>
+          </ol>
+
+          {gateAuthError && (
+            <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2.5 text-xs text-red-200 flex items-start gap-2">
+              <AlertCircle size={14} className="shrink-0 text-red-400 mt-0.5" />
+              <span>{gateAuthError}</span>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            {onGoogleSignIn && (
+              <button
+                type="button"
+                onClick={() => void handleGateGoogleClick()}
+                disabled={googleSigningIn}
+                className="w-full min-h-[44px] py-2.5 px-4 bg-[#F5F7F2] hover:bg-white text-[#0B0D0C] font-bold text-xs rounded-lg transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+              >
+                {googleSigningIn ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin text-[#0B0D0C]" />
+                    <span>{t('Connecting Gmail...', 'জিমেইলে কানেক্ট হচ্ছে...')}</span>
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                      />
+                    </svg>
+                    <span>{t('Continue with Google (Gmail)', 'জিমেইল (Google) দিয়ে শুরু করুন')}</span>
+                  </>
+                )}
+              </button>
             )}
-          </p>
 
-          <ul className="space-y-2 text-xs text-[#9AA49C]">
-            <li className="flex items-center gap-2">
-              <CheckCircle2 size={13} className="text-[#B7F34A] shrink-0" />
-              <span>
-                {t('One-click Facebook, Messenger & WhatsApp connect', '১-ক্লিকে ফেসবুক, মেসেঞ্জার ও হোয়াটসঅ্যাপ কানেক্ট')}
-              </span>
-            </li>
-            <li className="flex items-center gap-2">
-              <Database size={13} className="text-[#B7F34A] shrink-0" />
-              <span>
-                {t('Replies directly from your prices, FAQs & website', 'আপনার দাম, তথ্য ও ওয়েবসাইট থেকে সঠিক উত্তর')}
-              </span>
-            </li>
-            <li className="flex items-center gap-2">
-              <ShieldCheck size={13} className="text-[#B7F34A] shrink-0" />
-              <span>
-                {t('Private per-business workspace', 'প্রতিটি ব্যবসার জন্য আলাদা নিরাপদ ওয়ার্কস্পেস')}
-              </span>
-            </li>
-          </ul>
-
-          <div className="space-y-2 pt-1">
-            <button
-              type="button"
-              onClick={onRequireSignUp}
-              className="w-full min-h-[44px] rounded-lg glossy-btn py-2.5 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <UserPlus size={14} />
-              <span>{t('Create Account', 'অ্যাকাউন্ট তৈরি করুন')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onRequireSignIn}
-              className="w-full min-h-[42px] rounded-lg border border-white/[0.12] bg-[#0B0D0C] py-2 text-xs font-medium text-[#D4DBD5] hover:border-white/[0.25] hover:text-[#F5F7F2] transition-colors cursor-pointer"
-            >
-              {t('Sign In', 'সাইন ইন করুন')}
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onRequireSignUp}
+                className="min-h-[42px] rounded-lg glossy-btn py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus size={13} />
+                <span>{t('Sign Up with Gmail', 'জিমেইল সাইন আপ')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onRequireSignIn}
+                className="min-h-[42px] rounded-lg border border-white/[0.12] bg-[#0B0D0C] py-2 px-3 text-xs font-medium text-[#D4DBD5] hover:border-white/[0.25] hover:text-[#F5F7F2] transition-colors cursor-pointer"
+              >
+                {t('Sign In', 'সাইন ইন')}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -2111,6 +2360,34 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     vaultWorkspace?.whatsappDisplayPhone ||
     t('WhatsApp', 'হোয়াটসঅ্যাপ');
 
+  const hasConnectedChannel = fbConnected || msgConnected || waConnected;
+
+  const renderConnectRequiredGate = () => (
+    <section className="rounded-xl border border-white/[0.08] bg-[#121614] p-6 sm:p-8 text-center space-y-4">
+      <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-[#B7F34A]/30 bg-[#B7F34A]/10 text-[#B7F34A]">
+        <Lock size={18} />
+      </div>
+      <div className="space-y-1.5 max-w-md mx-auto">
+        <h2 className="font-display text-base font-bold text-[#F5F7F2]">
+          {t('Connect a Channel First', 'আগে একটি চ্যানেল কানেক্ট করুন')}
+        </h2>
+        <p className="text-xs text-[#9AA49C] leading-relaxed">
+          {t(
+            'Connect your Facebook Page or WhatsApp Business first to unlock Business Setup, AI Style, and live auto-replies.',
+            'মিরর বটের নাম, ব্যবসার তথ্য, এআই স্টাইল এবং অটো-রিপ্লাই ব্যবহার করতে প্রথমে আপনার ফেসবুক পেজ অথবা হোয়াটসঅ্যাপ বিজনেস কানেক্ট করুন।'
+          )}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => setActiveTab('channels')}
+        className="inline-flex min-h-[42px] items-center justify-center rounded-lg glossy-btn px-5 py-2 text-xs font-bold cursor-pointer"
+      >
+        {t('Go to Channels', 'চ্যানেল কানেক্টে যান')}
+      </button>
+    </section>
+  );
+
   const innerContent = (
     <div className="space-y-4">
       {/* 1. Compact Header + Inline Channel Status + Single-Line Tabs */}
@@ -2127,11 +2404,39 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         msgConnected={msgConnected}
         waConnected={waConnected}
         waLabel={waLabel}
+        hasConnectedChannel={hasConnectedChannel}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         repliesCount={replyLogs.length}
         isOwnerAdmin={isOwnerAdmin}
       />
+
+      {/* Step 2 Onboarding Banner (shown cleanly until at least 1 channel is connected) */}
+      {!hasConnectedChannel && !loadingStatus && (
+        <div className="rounded-xl border border-[#B7F34A]/30 bg-[#B7F34A]/[0.06] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-[#E5F9C2]">
+              {t(
+                'Step 2 of 3 · Connect Facebook Page or WhatsApp Business',
+                'ধাপ ২ / ৩ · ফেসবুক পেজ অথবা হোয়াটসঅ্যাপ বিজনেস কানেক্ট করুন'
+              )}
+            </p>
+            <p className="text-[11px] text-[#B7C3B9] leading-relaxed">
+              {t(
+                'Your Gmail account is verified. Connect at least one channel below to unlock full Mirror Bot controls.',
+                'আপনার জিমেইল অ্যাকাউন্ট তৈরি হয়েছে। নিচে যেকোনো একটি চ্যানেল কানেক্ট করলেই মিরর বটের সব ফিচার আনলক হয়ে যাবে।'
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-[#9AA49C] shrink-0">
+            <span className="text-[#B7F34A] font-medium">1. {t('Gmail', 'জিমেইল')} ✓</span>
+            <span aria-hidden="true">→</span>
+            <span className="text-[#F5F7F2] font-semibold">2. {t('Connect', 'কানেক্ট')}</span>
+            <span aria-hidden="true">→</span>
+            <span>3. {t('Use Bot', 'বট ব্যবহার')}</span>
+          </div>
+        </div>
+      )}
 
       {/* Dismissible Status Notice */}
       {notice && (
@@ -2196,156 +2501,167 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         />
       )}
 
-      {activeTab === 'business' && (
-        <MirrorBotBusinessSetup
-          businessName={editBusinessName}
-          onChangeBusinessName={(v) => {
-            setEditBusinessName(v);
-            setBusinessDirty(true);
-          }}
-          botName={editBotName}
-          onChangeBotName={(v) => {
-            setEditBotName(v);
-            setBusinessDirty(true);
-          }}
-          websiteUrl={editWebsiteUrl}
-          onChangeWebsiteUrl={(v) => {
-            setEditWebsiteUrl(v);
-            setBusinessDirty(true);
-          }}
-          businessDescription={editBusinessDescription}
-          onChangeBusinessDescription={(v) => {
-            setEditBusinessDescription(v);
-            setBusinessDirty(true);
-          }}
-          businessCategory={editBusinessCategory}
-          onChangeBusinessCategory={(v) => {
-            setEditBusinessCategory(v);
-            setBusinessDirty(true);
-          }}
-          contactInformation={editContactInformation}
-          onChangeContactInformation={(v) => {
-            setEditContactInformation(v);
-            setBusinessDirty(true);
-          }}
-          botDescription={editBotDescription}
-          onChangeBotDescription={(v) => {
-            setEditBotDescription(v);
-            setBusinessDirty(true);
-          }}
-          workPoints={editWorkPoints}
-          onChangeWorkPoints={(next) => {
-            setEditWorkPoints(next);
-            setBusinessDirty(true);
-          }}
-          suggestingNames={suggestingNames}
-          suggestedNames={suggestedNames}
-          onSuggestBotNames={handleSuggestBotNames}
-          savingBusiness={savingBusiness}
-          businessDirty={businessDirty}
-          onSaveBusiness={handleSaveBusiness}
-          knowledgeSlot={
-            <MirrorBotKnowledgeSetup
-              knowledgeText={knowledgeText}
-              onChangeKnowledgeText={(v) => {
-                setKnowledgeText(v);
-                setKnowledgeDirty(true);
-              }}
-              knowledgeDirty={knowledgeDirty}
-              savingKnowledge={savingKnowledge}
-              onSaveIntegratedData={() => void handleSaveIntegratedData()}
-              structuringKnowledge={structuringKnowledge}
-              onStructureFromData={() => void handleStructureFromData()}
-              websiteUrlInput={websiteUrlInput}
-              onChangeWebsiteUrlInput={setWebsiteUrlInput}
-              importedWebsiteUrl={importedWebsiteUrl}
-              websiteKnowledgeText={websiteKnowledgeText}
-              onChangeWebsiteKnowledgeText={(v) => {
-                setWebsiteKnowledgeText(v);
-                setWebsiteKnowledgeDirty(true);
-              }}
-              websiteKnowledgeDirty={websiteKnowledgeDirty}
-              savingWebsiteKnowledge={savingWebsiteKnowledge}
-              onSaveEditedWebsiteKnowledge={() => void handleSaveEditedWebsiteKnowledge()}
-              websiteImportedAtLabel={formatShortTimestamp(websiteImportedAt, isBangla)}
-              websitePagesCrawled={websitePagesCrawled}
-              importingWebsite={importingWebsite}
-              clearingWebsite={clearingWebsite}
-              websiteImportStatus={websiteImportStatus}
-              onImportWebsite={handleImportWebsite}
-              onClearWebsiteKnowledge={() => void handleClearWebsiteKnowledge()}
-              extractedWebsiteIdentity={extractedWebsiteIdentity}
-              applyingWebsiteIdentity={applyingWebsiteIdentity}
-              onApplyExtractedWebsiteIdentity={() => void handleApplyExtractedWebsiteIdentity()}
-              onDismissExtractedWebsiteIdentity={() => setExtractedWebsiteIdentity(null)}
-              autoLearnKnowledge={autoLearnKnowledge}
-              onToggleAutoLearn={() => void handleToggleAutoLearn()}
-              aiTopicFocus={aiTopicFocus}
-              onChangeAiTopicFocus={setAiTopicFocus}
-              generatingKnowledge={generatingKnowledge}
-              onAiGenerateNewData={() => void handleAiGenerateNewData()}
-              knowledgeItems={knowledgeItems}
-              deletingCardId={deletingCardId}
-              onDeleteKnowledgeItem={(id) => void handleDeleteKnowledgeItem(id)}
-              showAddCardForm={showAddCardForm}
-              onToggleAddCardForm={() => setShowAddCardForm((prev) => !prev)}
-              newCardTitle={newCardTitle}
-              onChangeNewCardTitle={setNewCardTitle}
-              newCardCategory={newCardCategory}
-              onChangeNewCardCategory={setNewCardCategory}
-              newCardContent={newCardContent}
-              onChangeNewCardContent={setNewCardContent}
-              onAddManualCard={handleAddManualCard}
-            />
-          }
-        />
-      )}
+      {activeTab === 'business' &&
+        (!hasConnectedChannel ? (
+          renderConnectRequiredGate()
+        ) : (
+          <MirrorBotBusinessSetup
+            businessName={editBusinessName}
+            onChangeBusinessName={(v) => {
+              setEditBusinessName(v);
+              setBusinessDirty(true);
+            }}
+            botName={editBotName}
+            onChangeBotName={(v) => {
+              setEditBotName(v);
+              setBusinessDirty(true);
+              setBotNameSyncState('idle');
+            }}
+            websiteUrl={editWebsiteUrl}
+            onChangeWebsiteUrl={(v) => {
+              setEditWebsiteUrl(v);
+              setBusinessDirty(true);
+            }}
+            businessDescription={editBusinessDescription}
+            onChangeBusinessDescription={(v) => {
+              setEditBusinessDescription(v);
+              setBusinessDirty(true);
+            }}
+            businessCategory={editBusinessCategory}
+            onChangeBusinessCategory={(v) => {
+              setEditBusinessCategory(v);
+              setBusinessDirty(true);
+            }}
+            contactInformation={editContactInformation}
+            onChangeContactInformation={(v) => {
+              setEditContactInformation(v);
+              setBusinessDirty(true);
+            }}
+            botDescription={editBotDescription}
+            onChangeBotDescription={(v) => {
+              setEditBotDescription(v);
+              setBusinessDirty(true);
+            }}
+            workPoints={editWorkPoints}
+            onChangeWorkPoints={(next) => {
+              setEditWorkPoints(next);
+              setBusinessDirty(true);
+            }}
+            suggestingNames={suggestingNames}
+            suggestedNames={suggestedNames}
+            onSuggestBotNames={handleSuggestBotNames}
+            savingBusiness={savingBusiness}
+            businessDirty={businessDirty}
+            botNameSyncState={botNameSyncState}
+            onSaveBusiness={handleSaveBusiness}
+            knowledgeSlot={
+              <MirrorBotKnowledgeSetup
+                knowledgeText={knowledgeText}
+                onChangeKnowledgeText={(v) => {
+                  setKnowledgeText(v);
+                  setKnowledgeDirty(true);
+                }}
+                knowledgeDirty={knowledgeDirty}
+                savingKnowledge={savingKnowledge}
+                onSaveIntegratedData={() => void handleSaveIntegratedData()}
+                structuringKnowledge={structuringKnowledge}
+                onStructureFromData={() => void handleStructureFromData()}
+                websiteUrlInput={websiteUrlInput}
+                onChangeWebsiteUrlInput={setWebsiteUrlInput}
+                importedWebsiteUrl={importedWebsiteUrl}
+                websiteKnowledgeText={websiteKnowledgeText}
+                onChangeWebsiteKnowledgeText={(v) => {
+                  setWebsiteKnowledgeText(v);
+                  setWebsiteKnowledgeDirty(true);
+                }}
+                websiteKnowledgeDirty={websiteKnowledgeDirty}
+                savingWebsiteKnowledge={savingWebsiteKnowledge}
+                onSaveEditedWebsiteKnowledge={() => void handleSaveEditedWebsiteKnowledge()}
+                websiteImportedAtLabel={formatShortTimestamp(websiteImportedAt, isBangla)}
+                websitePagesCrawled={websitePagesCrawled}
+                importingWebsite={importingWebsite}
+                clearingWebsite={clearingWebsite}
+                websiteImportStatus={websiteImportStatus}
+                onImportWebsite={handleImportWebsite}
+                onClearWebsiteKnowledge={() => void handleClearWebsiteKnowledge()}
+                extractedWebsiteIdentity={extractedWebsiteIdentity}
+                applyingWebsiteIdentity={applyingWebsiteIdentity}
+                onApplyExtractedWebsiteIdentity={() => void handleApplyExtractedWebsiteIdentity()}
+                onDismissExtractedWebsiteIdentity={() => setExtractedWebsiteIdentity(null)}
+                autoLearnKnowledge={autoLearnKnowledge}
+                onToggleAutoLearn={() => void handleToggleAutoLearn()}
+                aiTopicFocus={aiTopicFocus}
+                onChangeAiTopicFocus={setAiTopicFocus}
+                generatingKnowledge={generatingKnowledge}
+                onAiGenerateNewData={() => void handleAiGenerateNewData()}
+                knowledgeItems={knowledgeItems}
+                deletingCardId={deletingCardId}
+                onDeleteKnowledgeItem={(id) => void handleDeleteKnowledgeItem(id)}
+                showAddCardForm={showAddCardForm}
+                onToggleAddCardForm={() => setShowAddCardForm((prev) => !prev)}
+                newCardTitle={newCardTitle}
+                onChangeNewCardTitle={setNewCardTitle}
+                newCardCategory={newCardCategory}
+                onChangeNewCardCategory={setNewCardCategory}
+                newCardContent={newCardContent}
+                onChangeNewCardContent={setNewCardContent}
+                onAddManualCard={handleAddManualCard}
+              />
+            }
+          />
+        ))}
 
-      {activeTab === 'style' && (
-        <MirrorBotPersonalityPanel
-          value={aiPersonality}
-          onChange={(next) => {
-            setAiPersonality(next);
-            setPersonalityDirty(true);
-            setPersonalityNotice(null);
-          }}
-          onSave={handleSaveAiPersonality}
-          saving={savingPersonality}
-          dirty={personalityDirty}
-          savedNotice={personalityNotice}
-        />
-      )}
+      {activeTab === 'style' &&
+        (!hasConnectedChannel ? (
+          renderConnectRequiredGate()
+        ) : (
+          <MirrorBotPersonalityPanel
+            value={aiPersonality}
+            onChange={(next) => {
+              setAiPersonality(next);
+              setPersonalityDirty(true);
+              setPersonalityNotice(null);
+            }}
+            onSave={handleSaveAiPersonality}
+            saving={savingPersonality}
+            dirty={personalityDirty}
+            savedNotice={personalityNotice}
+          />
+        ))}
 
-      {activeTab === 'activity' && (
-        <MirrorBotActivity
-          activeSubTab={activeActivitySubTab}
-          onChangeSubTab={setActiveActivitySubTab}
-          businessIdentity={liveBusinessIdentity}
-          aiPersonality={aiPersonality}
-          workPoints={activeWorkPoints}
-          knowledgeText={knowledgeText}
-          knowledgeItems={knowledgeItems}
-          websiteUrl={importedWebsiteUrl || liveBusinessIdentity.websiteUrl}
-          websiteKnowledgeText={websiteKnowledgeText}
-          testSenderName={testSenderName}
-          onChangeTestSenderName={setTestSenderName}
-          testMessage={testMessage}
-          onChangeTestMessage={setTestMessage}
-          testingReply={testingReply}
-          onSendTestAutoReply={handleSendTestAutoReply}
-          replyLogs={replyLogs}
-          recipients={recipients}
-          loadingReplies={loadingReplies}
-          refreshingReplies={refreshingReplies}
-          onRefreshReplies={() => void fetchReplyActivity(false)}
-          channelFilter={channelFilter}
-          onChangeChannelFilter={setChannelFilter}
-          confirmingClear={confirmingClear}
-          onSetConfirmingClear={setConfirmingClear}
-          clearingLogs={clearingLogs}
-          onClearReplyLogs={() => void handleClearReplyLogs()}
-        />
-      )}
+      {activeTab === 'activity' &&
+        (!hasConnectedChannel ? (
+          renderConnectRequiredGate()
+        ) : (
+          <MirrorBotActivity
+            activeSubTab={activeActivitySubTab}
+            onChangeSubTab={setActiveActivitySubTab}
+            businessIdentity={liveBusinessIdentity}
+            aiPersonality={aiPersonality}
+            workPoints={activeWorkPoints}
+            knowledgeText={knowledgeText}
+            knowledgeItems={knowledgeItems}
+            websiteUrl={importedWebsiteUrl || liveBusinessIdentity.websiteUrl}
+            websiteKnowledgeText={websiteKnowledgeText}
+            testSenderName={testSenderName}
+            onChangeTestSenderName={setTestSenderName}
+            testMessage={testMessage}
+            onChangeTestMessage={setTestMessage}
+            testingReply={testingReply}
+            onSendTestAutoReply={handleSendTestAutoReply}
+            replyLogs={replyLogs}
+            recipients={recipients}
+            loadingReplies={loadingReplies}
+            refreshingReplies={refreshingReplies}
+            onRefreshReplies={() => void fetchReplyActivity(false)}
+            channelFilter={channelFilter}
+            onChangeChannelFilter={setChannelFilter}
+            confirmingClear={confirmingClear}
+            onSetConfirmingClear={setConfirmingClear}
+            clearingLogs={clearingLogs}
+            onClearReplyLogs={() => void handleClearReplyLogs()}
+          />
+        ))}
 
       {activeTab === 'admin' && isOwnerAdmin && (
         <MirrorBotAdminDiagnostics

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Power } from 'lucide-react';
+import { ArrowLeft, Lock, Power } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
 
 export type MirrorBotSectionTab =
@@ -22,6 +22,7 @@ interface MirrorBotOverviewProps {
   msgConnected: boolean;
   waConnected: boolean;
   waLabel: string;
+  hasConnectedChannel: boolean;
   activeTab: MirrorBotSectionTab;
   onSelectTab: (tab: MirrorBotSectionTab) => void;
   repliesCount: number;
@@ -41,6 +42,7 @@ export const MirrorBotOverview: React.FC<MirrorBotOverviewProps> = ({
   msgConnected,
   waConnected,
   waLabel,
+  hasConnectedChannel,
   activeTab,
   onSelectTab,
   repliesCount,
@@ -101,10 +103,12 @@ export const MirrorBotOverview: React.FC<MirrorBotOverviewProps> = ({
                   <strong className="font-medium text-[#E4EAE5]">{botName}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className={autoReplyEnabled ? 'text-[#B7F34A]' : 'text-[#9AA49C]'}>
-                  {autoReplyEnabled
-                    ? t('Auto-Reply Active', 'অটো-রিপ্লাই চালু')
-                    : t('Auto-Reply Paused', 'অটো-রিপ্লাই বন্ধ')}
+                <span className={hasConnectedChannel && autoReplyEnabled ? 'text-[#B7F34A]' : 'text-[#9AA49C]'}>
+                  {!hasConnectedChannel
+                    ? t('Connect a channel to activate', 'চালু করতে চ্যানেল কানেক্ট করুন')
+                    : autoReplyEnabled
+                      ? t('Auto-Reply Active', 'অটো-রিপ্লাই চালু')
+                      : t('Auto-Reply Paused', 'অটো-রিপ্লাই বন্ধ')}
                 </span>
               </p>
             </div>
@@ -114,18 +118,30 @@ export const MirrorBotOverview: React.FC<MirrorBotOverviewProps> = ({
         <button
           type="button"
           onClick={onToggleAutoReply}
-          disabled={togglingAutoReply}
-          className={`w-full sm:w-auto inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
-            autoReplyEnabled
-              ? 'border-[#B7F34A]/45 bg-[#B7F34A]/12 text-[#B7F34A] hover:bg-[#B7F34A]/18'
-              : 'border-white/[0.12] bg-[#0B0D0C] text-[#A1AAA2] hover:border-white/[0.24] hover:text-[#F5F7F2]'
+          disabled={togglingAutoReply || !hasConnectedChannel}
+          title={
+            !hasConnectedChannel
+              ? t(
+                  'Connect Facebook or WhatsApp first to enable Auto-Reply',
+                  'অটো-রিপ্লাই চালু করতে আগে ফেসবুক বা হোয়াটসঅ্যাপ কানেক্ট করুন'
+                )
+              : undefined
+          }
+          className={`w-full sm:w-auto inline-flex min-h-[44px] sm:min-h-[40px] items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+            !hasConnectedChannel
+              ? 'border-white/[0.1] bg-[#0B0D0C] text-[#7E8880] cursor-not-allowed'
+              : autoReplyEnabled
+                ? 'border-[#B7F34A]/45 bg-[#B7F34A]/12 text-[#B7F34A] hover:bg-[#B7F34A]/18 cursor-pointer'
+                : 'border-white/[0.12] bg-[#0B0D0C] text-[#A1AAA2] hover:border-white/[0.24] hover:text-[#F5F7F2] cursor-pointer'
           }`}
         >
           <Power size={14} />
           <span>
-            {autoReplyEnabled
-              ? t('Auto-Reply: ON', 'অটো-রিপ্লাই: চালু')
-              : t('Auto-Reply: OFF', 'অটো-রিপ্লাই: বন্ধ')}
+            {!hasConnectedChannel
+              ? t('Connect First', 'আগে কানেক্ট করুন')
+              : autoReplyEnabled
+                ? t('Auto-Reply: ON', 'অটো-রিপ্লাই: চালু')
+                : t('Auto-Reply: OFF', 'অটো-রিপ্লাই: বন্ধ')}
           </span>
         </button>
       </div>
@@ -169,17 +185,23 @@ export const MirrorBotOverview: React.FC<MirrorBotOverviewProps> = ({
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
+          const locked =
+            !hasConnectedChannel &&
+            (tab.id === 'business' || tab.id === 'style' || tab.id === 'activity');
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => onSelectTab(tab.id)}
-              className={`relative min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 min-h-[44px] px-3 sm:px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 active
                   ? 'text-[#B7F34A]'
-                  : 'text-[#9AA49C] hover:text-[#F5F7F2]'
+                  : locked
+                    ? 'text-[#6D7770] hover:text-[#9AA49C]'
+                    : 'text-[#9AA49C] hover:text-[#F5F7F2]'
               }`}
             >
+              {locked && <Lock size={11} className="shrink-0 opacity-75" />}
               <span>{tab.label}</span>
               {active && (
                 <span

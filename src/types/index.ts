@@ -389,6 +389,18 @@ export function isVerifiedAdminUser(user?: AppUser | null): boolean {
   return user.role === 'admin' && user.backendVerified === true && isStudioOwner(user.email);
 }
 
+export function isGmailEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  return clean.endsWith('@gmail.com') || clean.endsWith('@googlemail.com');
+}
+
+export function isGmailAccountUser(user?: AppUser | null): boolean {
+  if (!user) return false;
+  if (user.isGoogle || user.authProvider === 'google.com') return true;
+  return isGmailEmail(user.email);
+}
+
 export function generateDeterministicLicenseKey(title: string, email?: string | null, seed?: string): string {
   const cleanProd = (title || 'ASSET').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'ASSET';
   const emailPrefix = ((email || 'USER').split('@')[0] || 'USER').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'USER';

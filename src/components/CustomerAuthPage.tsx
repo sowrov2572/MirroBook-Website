@@ -14,6 +14,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
+import { isGmailEmail } from '../types';
 
 interface CustomerAuthPageProps {
   mode: 'login' | 'signup';
@@ -77,7 +78,19 @@ export const CustomerAuthPage: React.FC<CustomerAuthPageProps> = ({
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setErrorMessage('Please enter a valid email address.');
+      setErrorMessage(
+        t('Please enter a valid email address.', 'অনুগ্রহ করে একটি সঠিক ইমেইল দিন।')
+      );
+      return;
+    }
+
+    if (mirrorBotIntent && !isResetMode && !isGmailEmail(cleanEmail)) {
+      setErrorMessage(
+        t(
+          'Mirror Bot requires a Gmail account (@gmail.com) or Continue with Google.',
+          'মিরর বট ব্যবহার করতে Gmail (@gmail.com) অ্যাকাউন্ট অথবা "গুগল দিয়ে চালিয়ে যান" ব্যবহার করুন।'
+        )
+      );
       return;
     }
 
@@ -193,8 +206,8 @@ export const CustomerAuthPage: React.FC<CustomerAuthPageProps> = ({
                 />
                 <p className="leading-relaxed">
                   {t(
-                    'Create your account or sign in to automatically add Mirror Bot to your Vault and connect Facebook, Messenger & WhatsApp.',
-                    'অ্যাকাউন্ট তৈরি বা সাইন ইন করলেই মিরর বট অটোমেটিক আপনার ভল্টে যোগ হয়ে যাবে এবং ফেসবুক, মেসেঞ্জার ও হোয়াটসঅ্যাপ কানেক্ট করতে পারবেন।'
+                    'Step 1: Create or sign in with your Gmail account on MirrorBook. Next, connect your Facebook Page or WhatsApp to unlock Mirror Bot.',
+                    'ধাপ ১: মিরর বুক ও মিরর বট অ্যাক্সেস করতে আপনার Gmail অ্যাকাউন্ট দিয়ে সাইন আপ বা সাইন ইন করুন। এরপর ফেসবুক বা হোয়াটসঅ্যাপ কানেক্ট করে মিরর বট ব্যবহার করতে পারবেন।'
                   )}
                 </p>
               </div>
@@ -298,7 +311,9 @@ export const CustomerAuthPage: React.FC<CustomerAuthPageProps> = ({
 
               <div>
                 <label className="text-[11px] text-[#A1AAA2] mb-1.5 block font-medium">
-                  Email Address
+                  {mirrorBotIntent
+                    ? t('Gmail Address', 'জিমেইল অ্যাড্রেস')
+                    : t('Email Address', 'ইমেইল অ্যাড্রেস')}
                 </label>
                 <div className="relative">
                   <Mail
@@ -310,7 +325,7 @@ export const CustomerAuthPage: React.FC<CustomerAuthPageProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
+                    placeholder={mirrorBotIntent ? 'yourname@gmail.com' : 'you@example.com'}
                     autoComplete="email"
                     className="w-full bg-[#121614] border border-white/[0.09] focus:border-[#B7F34A] rounded-xl pl-10 pr-3.5 py-2.5 text-base sm:text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:outline-none transition-colors"
                   />

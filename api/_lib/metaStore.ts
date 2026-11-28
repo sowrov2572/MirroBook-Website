@@ -974,6 +974,13 @@ export async function verifyCallerAuth(
   }
 }
 
+export function isGmailCaller(caller: VerifiedFirebaseToken | null): boolean {
+  if (!caller) return false;
+  if (caller.provider === 'google.com') return true;
+  const email = String(caller.email || '').trim().toLowerCase();
+  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com');
+}
+
 const OAUTH_SESSIONS_COLLECTION = 'mirrorbot_oauth_sessions';
 const consumedStateNonces = new Map<string, number>();
 const ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
@@ -1536,9 +1543,16 @@ export async function saveWorkspaceByUid(
       // Keep safe, non-secret channel status synchronized in the user's Vault document
       // so OAuth callbacks and direct connects remain permanently reflected across reloads.
       if (uid && uid !== 'owner_fallback') {
+        const syncedIdentity = sanitizeBusinessIdentity(next.businessIdentity, {
+          businessName: next.businessName,
+          websiteUrl: next.websiteUrl,
+          botName: next.botName,
+        });
         await store.setDoc('mirrorbot_workspaces', uid, {
           uid,
           activatedInVault: true,
+          businessName: String(syncedIdentity.businessName || next.businessName || '').slice(0, 100),
+          botName: String(syncedIdentity.botName || next.botName || 'AI Assistant').slice(0, 50),
           autoReplyEnabled: next.autoReplyEnabled,
           facebookPageConnected: Boolean(next.facebookPage.connected),
           facebookPageId: String(next.facebookPage.pageId || '').slice(0, 64),
@@ -1553,11 +1567,7 @@ export async function saveWorkspaceByUid(
           websiteKnowledgeText: String(next.websiteKnowledgeText || '').slice(0, 10000),
           websiteImportedAt: String(next.websiteImportedAt || '').slice(0, 64),
           websitePagesCrawled: Math.max(0, Math.min(20, Math.round(next.websitePagesCrawled || 0))),
-          businessIdentity: sanitizeBusinessIdentity(next.businessIdentity, {
-            businessName: next.businessName,
-            websiteUrl: next.websiteUrl,
-            botName: next.botName,
-          }),
+          businessIdentity: syncedIdentity,
           aiPersonality: sanitizeAiPersonality(next.aiPersonality),
           updatedAt: next.updatedAt,
         });
@@ -1663,7 +1673,14 @@ export async function syncOwnerFallbackWorkspace(data: {
 
 export async function getOwnerFallbackWorkspace(): Promise<MirrorBotWorkspaceRecord | null> {
   const rec = await getWorkspaceByUid('owner_fallback');
+  const hasCustomBotName = Boolean(
+    (rec.businessIdentity?.botName &&
+      rec.businessIdentity.botName.trim() !== '' &&
+      rec.businessIdentity.botName.trim() !== 'AI Assistant') ||
+      (rec.botName && rec.botName.trim() !== '' && rec.botName.trim() !== 'AI Assistant')
+  );
   const hasCustomData =
+    hasCustomBotName ||
     Boolean(rec.knowledgeText.trim()) ||
     Boolean(rec.websiteKnowledgeText.trim()) ||
     rec.knowledgeItems.length > 0 ||

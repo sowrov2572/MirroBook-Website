@@ -8,6 +8,7 @@ import {
   getOAuthSession,
   getWhatsAppEnvConfig,
   getWorkspaceByUid,
+  isGmailCaller,
   recordDiagnosticEvent,
   sanitizeKnowledgeItems,
   saveWorkspaceByUid,
@@ -83,6 +84,35 @@ async function verifyWhatsAppCredentials(
   }
 }
 
+async function discoverWabaIdFromToken(accessToken: string): Promise<string> {
+  const appId = (process.env.META_APP_ID || '').trim();
+  const appSecret = (process.env.META_APP_SECRET || '').trim();
+  if (!appId || !appSecret || !accessToken) return '';
+  try {
+    const version = getGraphApiVersion();
+    const url = new URL(`https://graph.facebook.com/${version}/debug_token`);
+    url.searchParams.set('input_token', accessToken);
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+    });
+    const json: any = await res.json().catch(() => null);
+    const scopes = Array.isArray(json?.data?.granular_scopes) ? json.data.granular_scopes : [];
+    for (const gs of scopes) {
+      const name = String(gs?.scope || '');
+      if (name === 'whatsapp_business_management' || name === 'whatsapp_business_messaging') {
+        const ids = Array.isArray(gs?.target_ids) ? gs.target_ids : [];
+        for (const id of ids) {
+          const clean = String(id || '').trim();
+          if (/^\d{5,32}$/.test(clean)) return clean;
+        }
+      }
+    }
+  } catch {
+    // Best-effort WABA discovery
+  }
+  return '';
+}
+
 export async function processMetaConnect(
   body: Record<string, any>,
   authorizationHeader?: string
@@ -95,6 +125,16 @@ export async function processMetaConnect(
     return {
       status: 401,
       data: { success: false, error: 'Please sign in to manage your Mirror Bot settings.' },
+    };
+  }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন। (A Gmail account is required to use Mirror Bot.)',
+      },
     };
   }
 
@@ -152,12 +192,13 @@ export async function processMetaConnect(
 
     const updated = await saveWorkspaceByUid(uid, (curr) => {
       const nextWebsiteUrl = hasWebsiteUrl ? rawWebsiteUrl : curr.websiteUrl;
+      const resolvedBotName = rawBotName || curr.businessIdentity?.botName || curr.botName || botName;
       const nextIdentity = sanitizeBusinessIdentity(
         {
           ...curr.businessIdentity,
           ...incomingIdentity,
           businessName,
-          botName: rawBotName || curr.businessIdentity?.botName || botName,
+          botName: resolvedBotName,
           websiteUrl: nextWebsiteUrl,
         },
         curr.businessIdentity
@@ -170,7 +211,7 @@ export async function processMetaConnect(
         ...curr,
         activatedInVault: true,
         businessName: nextIdentity.businessName || businessName,
-        botName: nextIdentity.botName || botName,
+        botName: nextIdentity.botName || resolvedBotName,
         workPoints: workPoints !== null ? workPoints : curr.workPoints,
         knowledgeText: hasKnowledgeText ? body.knowledgeText.slice(0, 8000) : curr.knowledgeText,
         knowledgeItems: hasKnowledgeItems
@@ -610,6 +651,9 @@ export async function processMetaConnect(
       };
     }
 
+    if (!wabaId) {
+      wabaId = await discoverWabaIdFromToken(accessToken);
+    }
     const subscribed = wabaId ? await subscribeWabaWebhook(wabaId, accessToken) : false;
     const nowIso = new Date().toISOString();
 

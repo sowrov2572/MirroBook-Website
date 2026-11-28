@@ -8,6 +8,7 @@ import {
 } from '../../_lib/gemini.js';
 import {
   getWorkspaceByUid,
+  isGmailCaller,
   mergeKnowledgeItems,
   sanitizeKnowledgeItems,
   saveWorkspaceByUid,
@@ -69,6 +70,16 @@ export async function processMirrorBotKnowledgeGet(authorizationHeader?: string)
       data: { success: false, error: 'Please sign in to access your Mirror Bot knowledge data.' },
     };
   }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন। (A Gmail account is required to access Mirror Bot.)',
+      },
+    };
+  }
 
   const ws = await getWorkspaceByUid(caller.uid);
   return {
@@ -93,6 +104,16 @@ export async function processMirrorBotKnowledgePost(
     return {
       status: 401,
       data: { success: false, error: 'Please sign in to manage your Mirror Bot knowledge data.' },
+    };
+  }
+  if (!isGmailCaller(caller)) {
+    return {
+      status: 403,
+      data: {
+        success: false,
+        error:
+          'মিরর বট ব্যবহার করতে Gmail অ্যাকাউন্ট দিয়ে সাইন ইন করুন। (A Gmail account is required to manage Mirror Bot.)',
+      },
     };
   }
 
@@ -124,21 +145,31 @@ export async function processMirrorBotKnowledgePost(
           .slice(0, 15)
       : undefined;
 
-    const updated = await saveWorkspaceByUid(uid, (curr) => ({
-      ...curr,
-      businessName: businessName || curr.businessName,
-      botName: botName || curr.botName,
-      workPoints: workPoints ?? curr.workPoints,
-      knowledgeText: knowledgeText !== undefined ? knowledgeText : curr.knowledgeText,
-      knowledgeItems: knowledgeItems !== undefined ? knowledgeItems : curr.knowledgeItems,
-      autoLearnKnowledge:
-        autoLearnKnowledge !== undefined ? autoLearnKnowledge : curr.autoLearnKnowledge,
-    }));
+    const updated = await saveWorkspaceByUid(uid, (curr) => {
+      const nextBusinessName = businessName || curr.businessName;
+      const nextBotName = botName || curr.businessIdentity?.botName || curr.botName || 'AI Assistant';
+      return {
+        ...curr,
+        businessName: nextBusinessName,
+        botName: nextBotName,
+        businessIdentity: {
+          ...curr.businessIdentity,
+          businessName: nextBusinessName,
+          botName: nextBotName,
+        },
+        workPoints: workPoints ?? curr.workPoints,
+        knowledgeText: knowledgeText !== undefined ? knowledgeText : curr.knowledgeText,
+        knowledgeItems: knowledgeItems !== undefined ? knowledgeItems : curr.knowledgeItems,
+        autoLearnKnowledge:
+          autoLearnKnowledge !== undefined ? autoLearnKnowledge : curr.autoLearnKnowledge,
+      };
+    });
 
     if (isOwner) {
       await syncOwnerFallbackWorkspace({
         businessName: updated.businessName,
         botName: updated.botName,
+        businessIdentity: updated.businessIdentity,
         workPoints: updated.workPoints,
         knowledgeText: updated.knowledgeText,
         knowledgeItems: updated.knowledgeItems,
@@ -507,8 +538,15 @@ ${crawlResult.combinedText}
 
     const curr = await getWorkspaceByUid(uid);
     const businessName =
-      String(body.businessName || '').trim().slice(0, 100) || curr.businessName || 'My Business';
-    const botName = String(body.botName || '').trim().slice(0, 50) || curr.botName || 'Mirror Bot';
+      String(body.businessName || '').trim().slice(0, 100) ||
+      curr.businessIdentity?.businessName ||
+      curr.businessName ||
+      'My Business';
+    const botName =
+      String(body.botName || '').trim().slice(0, 50) ||
+      curr.businessIdentity?.botName ||
+      curr.botName ||
+      'AI Assistant';
     const workPoints = Array.isArray(body.workPoints)
       ? body.workPoints
           .map((p: unknown) => String(p || '').trim().slice(0, 140))
@@ -638,6 +676,11 @@ ${existingTitlesList}`;
         ...prev,
         businessName,
         botName,
+        businessIdentity: {
+          ...prev.businessIdentity,
+          businessName,
+          botName,
+        },
         workPoints,
         knowledgeText: rawDataText || prev.knowledgeText,
         knowledgeItems: merged,

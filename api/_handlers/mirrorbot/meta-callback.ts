@@ -33,6 +33,9 @@ function buildSafeReturnUrl(
 
   if (payload.type === 'MIRRORBOT_META_OAUTH_ERROR') {
     qs.set('meta_oauth_status', 'error');
+    if (typeof payload.code === 'string' && payload.code.trim()) {
+      qs.set('meta_oauth_code', payload.code.trim().slice(0, 64));
+    }
     if (typeof payload.error === 'string' && payload.error.trim()) {
       qs.set('meta_oauth_error', payload.error.trim().slice(0, 280));
     }
@@ -328,7 +331,7 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       // Ignore if WhatsApp-only scopes were granted
     }
 
-    // 4. Fetch WhatsApp Business Accounts & phone numbers (3-layer discovery: granular_scopes + owned + client WABAs)
+    // 4. Fetch WhatsApp Business Accounts & phone numbers (resilient isolated queries so a single restricted edge never wipes discovery)
     const seenWaPhoneIds = new Set<string>();
     const addDiscoveredWa = (entry: DiscoveredWhatsAppNumber) => {
       if (!entry.phoneNumberId || seenWaPhoneIds.has(entry.phoneNumberId)) return;
@@ -336,8 +339,11 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       whatsappNumbers.push(entry);
     };
 
-    // 4a. Discover WABA IDs explicitly granted via Facebook Login for Business / Embedded Signup granular_scopes
-    const granularWabaIds = new Set<string>();
+    const discoveredWabaMap = new Map<string, string>(); // wabaId -> label
+    const discoveredBizMap = new Map<string, string>(); // businessId -> name
+    let waGraphError = '';
+
+    // 4a. Discover WABA IDs and Business IDs explicitly granted via debug_token granular_scopes
     try {
       const appToken = `${appId}|${appSecret}`;
       const dbgUrl = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
@@ -351,14 +357,23 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         : [];
       for (const gs of granularScopes) {
         const scopeName = String(gs?.scope || '');
+        const targetIds = Array.isArray(gs?.target_ids) ? gs.target_ids : [];
         if (
           scopeName === 'whatsapp_business_management' ||
           scopeName === 'whatsapp_business_messaging'
         ) {
-          const targetIds = Array.isArray(gs?.target_ids) ? gs.target_ids : [];
           for (const tid of targetIds) {
             const cleanTid = String(tid || '').trim();
-            if (/^\d{5,32}$/.test(cleanTid)) granularWabaIds.add(cleanTid);
+            if (/^\d{5,32}$/.test(cleanTid) && !discoveredWabaMap.has(cleanTid)) {
+              discoveredWabaMap.set(cleanTid, 'WhatsApp Business');
+            }
+          }
+        } else if (scopeName === 'business_management') {
+          for (const tid of targetIds) {
+            const cleanTid = String(tid || '').trim();
+            if (/^\d{5,32}$/.test(cleanTid) && !discoveredBizMap.has(cleanTid)) {
+              discoveredBizMap.set(cleanTid, 'Meta Business');
+            }
           }
         }
       }
@@ -366,40 +381,10 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       // Best-effort granular scope lookup
     }
 
-    for (const wabaId of granularWabaIds) {
-      try {
-        const wabaRes = await fetch(
-          `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}?fields=id,name,phone_numbers{id,display_phone_number,verified_name}`,
-          { headers: { Authorization: `Bearer ${userAccessToken}` } }
-        );
-        const wabaJson: any = await wabaRes.json().catch(() => null);
-        if (wabaRes.ok && wabaJson) {
-          const phones = Array.isArray(wabaJson?.phone_numbers?.data)
-            ? wabaJson.phone_numbers.data
-            : [];
-          for (const phone of phones) {
-            if (phone?.id) {
-              addDiscoveredWa({
-                wabaId: String(wabaJson.id || wabaId),
-                wabaName: String(wabaJson.name || 'WhatsApp Business'),
-                phoneNumberId: String(phone.id),
-                displayPhone: String(phone.display_phone_number || phone.id),
-                verifiedName: String(phone.verified_name || wabaJson.name || 'WhatsApp Business'),
-                accessToken: userAccessToken,
-              });
-            }
-          }
-        }
-      } catch {
-        // Continue to next WABA / business query
-      }
-    }
-
-    // 4b. Query owned + client WhatsApp Business Accounts under /me/businesses
-    let waGraphError = '';
+    // 4b. Fetch /me/businesses with flat fields first (never fails because of nested edge permissions)
     try {
       const bizRes = await fetch(
-        `https://graph.facebook.com/${graphVersion}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}&limit=20`,
+        `https://graph.facebook.com/${graphVersion}/me/businesses?fields=id,name&limit=25`,
         { headers: { Authorization: `Bearer ${userAccessToken}` } }
       );
       const bizJson: any = await bizRes.json().catch(() => null);
@@ -408,33 +393,86 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       }
       if (bizRes.ok && Array.isArray(bizJson?.data)) {
         for (const biz of bizJson.data) {
-          const ownedWabas = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
-            ? biz.owned_whatsapp_business_accounts.data
-            : [];
-          const clientWabas = Array.isArray(biz?.client_whatsapp_business_accounts?.data)
-            ? biz.client_whatsapp_business_accounts.data
-            : [];
-          for (const waba of [...ownedWabas, ...clientWabas]) {
-            const phones = Array.isArray(waba?.phone_numbers?.data)
-              ? waba.phone_numbers.data
-              : [];
-            for (const phone of phones) {
-              if (phone?.id) {
-                addDiscoveredWa({
-                  wabaId: String(waba.id || ''),
-                  wabaName: String(waba.name || biz.name || 'WhatsApp Business'),
-                  phoneNumberId: String(phone.id),
-                  displayPhone: String(phone.display_phone_number || phone.id),
-                  verifiedName: String(phone.verified_name || waba.name || 'WhatsApp Business'),
-                  accessToken: userAccessToken,
-                });
-              }
-            }
+          const bid = String(biz?.id || '').trim();
+          if (bid) {
+            discoveredBizMap.set(bid, String(biz?.name || 'Meta Business'));
           }
         }
       }
     } catch {
-      // Ignore if Page-only scopes were granted
+      // Continue with any granular business / WABA IDs
+    }
+
+    // 4c. For each Business ID, independently query owned and client WABAs in separate try/catch calls
+    for (const [bizId, bizName] of discoveredBizMap.entries()) {
+      for (const edge of ['owned_whatsapp_business_accounts', 'client_whatsapp_business_accounts']) {
+        try {
+          const wabaListRes = await fetch(
+            `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(bizId)}/${edge}?fields=id,name&limit=25`,
+            { headers: { Authorization: `Bearer ${userAccessToken}` } }
+          );
+          const wabaListJson: any = await wabaListRes.json().catch(() => null);
+          if (wabaListRes.ok && Array.isArray(wabaListJson?.data)) {
+            for (const waba of wabaListJson.data) {
+              const wid = String(waba?.id || '').trim();
+              if (wid) {
+                discoveredWabaMap.set(wid, String(waba?.name || bizName || 'WhatsApp Business'));
+              }
+            }
+          } else if (!wabaListRes.ok && !waGraphError && wabaListJson?.error?.message) {
+            waGraphError = String(wabaListJson.error.message).slice(0, 200);
+          }
+        } catch {
+          // Continue checking next edge/business
+        }
+      }
+    }
+
+    // 4d. Query phone numbers for every discovered WABA ID (with direct Phone Number ID fallback)
+    for (const [wabaId, wabaLabel] of discoveredWabaMap.entries()) {
+      try {
+        const phonesRes = await fetch(
+          `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name&limit=25`,
+          { headers: { Authorization: `Bearer ${userAccessToken}` } }
+        );
+        const phonesJson: any = await phonesRes.json().catch(() => null);
+        if (phonesRes.ok && Array.isArray(phonesJson?.data)) {
+          for (const phone of phonesJson.data) {
+            if (phone?.id) {
+              addDiscoveredWa({
+                wabaId,
+                wabaName: wabaLabel,
+                phoneNumberId: String(phone.id),
+                displayPhone: String(phone.display_phone_number || phone.id),
+                verifiedName: String(phone.verified_name || wabaLabel || 'WhatsApp Business'),
+                accessToken: userAccessToken,
+              });
+            }
+          }
+          continue;
+        }
+
+        // Fallback: if the granular target ID was a direct Phone Number ID instead of a WABA ID
+        const directRes = await fetch(
+          `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}?fields=id,display_phone_number,verified_name`,
+          { headers: { Authorization: `Bearer ${userAccessToken}` } }
+        );
+        const directJson: any = await directRes.json().catch(() => null);
+        if (directRes.ok && directJson?.id && directJson?.display_phone_number) {
+          addDiscoveredWa({
+            wabaId: '',
+            wabaName: String(directJson.verified_name || wabaLabel || 'WhatsApp Business'),
+            phoneNumberId: String(directJson.id),
+            displayPhone: String(directJson.display_phone_number),
+            verifiedName: String(directJson.verified_name || wabaLabel || 'WhatsApp Business'),
+            accessToken: userAccessToken,
+          });
+        } else if (!phonesRes.ok && !waGraphError && phonesJson?.error?.message) {
+          waGraphError = String(phonesJson.error.message).slice(0, 200);
+        }
+      } catch {
+        // Continue to next WABA
+      }
     }
 
     // Store tokens strictly server-side bound to this customer UID

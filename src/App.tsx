@@ -629,9 +629,8 @@ export default function App() {
         syncedProfile?.company || firebaseUser.displayName || ''
       ).catch(() => {});
       setPendingMirrorBotAccess(false);
-      setAccountInitialTab('mirrorbot');
-      showToast('✓ Account ready! Mirror Bot has been added to your Vault.');
-      navigateTo('/account');
+      showToast('✓ Account ready! Connect Facebook or WhatsApp to start using Mirror Bot.');
+      navigateTo('/mirrorbot');
       return;
     }
 
@@ -719,6 +718,19 @@ export default function App() {
     try {
       const firebaseUser = await signInWithGoogle();
       await syncAfterCustomerAuth(firebaseUser, 'Google Auth', false);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleMirrorBotGoogleSignIn = async () => {
+    try {
+      const firebaseUser = await signInWithGoogle();
+      await syncAfterCustomerAuth(firebaseUser, 'Google Auth', false);
+      await activateMirrorBotInVault(firebaseUser.uid, firebaseUser.displayName || '').catch(
+        () => {}
+      );
+      setPendingMirrorBotAccess(false);
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }
@@ -1264,6 +1276,7 @@ export default function App() {
             vaultWorkspace={mirrorBotWorkspace}
             onNavigateHome={() => navigateTo('/')}
             onStartProject={() => setIsStartProjectOpen(true)}
+            onGoogleSignIn={handleMirrorBotGoogleSignIn}
             onRequireSignUp={() => {
               setPendingMirrorBotAccess(true);
               navigateTo('/signup');
