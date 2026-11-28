@@ -407,13 +407,17 @@ export async function processMetaWebhookPost(params: {
         ? buildBusinessContextFromWorkspace(workspace)
         : {
             businessName: 'MirrorBook',
-            businessCategory: 'Business',
-            whatYouWorkWith: 'Customer support and inquiries.',
+            businessCategory: 'Creative Studio & Digital Solutions',
+            whatYouWorkWith:
+              'Graphic Design & Branding, Video Editing, Reels & Short-form Video, Web Development, AI & Software Solutions, Digital Marketing & Advertising',
             openingHours: '',
-            deliveryInfo: '',
-            codAvailable: true,
+            deliveryInfo: 'Custom project delivery is confirmed according to scope and deadline.',
+            codAvailable: false,
             supportPhone: '',
             botName: 'Mirror Bot',
+            knowledgeText: MIRRORBOOK_DEFAULT_KNOWLEDGE,
+            knowledgeItems: MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS,
+            autoLearnKnowledge: true,
           };
 
       // 1a. Messenger direct messages (supports text + customer photos)
