@@ -283,6 +283,16 @@ async function sendFacebookCommentReply(
         body: JSON.stringify({ message: text }),
       }
     );
+    if (!response.ok) {
+      const errorBody: any = await response.json().catch(() => null);
+      console.error('[mirrorbot-comment-reply] Meta API rejected reply:', {
+        httpStatus: response.status,
+        code: errorBody?.error?.code,
+        subcode: errorBody?.error?.error_subcode,
+        message: String(errorBody?.error?.message || 'Unknown Meta API error').slice(0, 220),
+        fbtraceId: errorBody?.error?.fbtrace_id,
+      });
+    }
     return response.ok;
   } catch {
     return false;
@@ -470,6 +480,14 @@ export async function processMetaWebhookPost(params: {
         for (const change of changes) {
           if (change?.field !== 'feed') continue;
           const val = change?.value || {};
+          console.log('[mirrorbot-feed-event]', JSON.stringify({
+            pageId,
+            item: val.item || '',
+            verb: val.verb || '',
+            hasCommentId: Boolean(val.comment_id),
+            hasMessage: Boolean(typeof val.message === 'string' && val.message.trim()),
+            fromPage: Boolean(val.from?.id && val.from.id === (workspace?.facebookPage.pageId || pageId)),
+          }));
           if (val.item !== 'comment' || val.verb !== 'add') continue;
 
           const commentId = val.comment_id;
