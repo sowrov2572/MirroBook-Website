@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { processMirrorBotChat, type MirrorBotBusinessContext } from './chat.js';
 import {
+  claimWebhookEvent,
   resolveWorkspaceByPageId,
   resolveWorkspaceByWhatsAppPhoneId,
   type MirrorBotWorkspaceRecord,
@@ -453,6 +454,18 @@ export async function processMetaWebhookPost(params: {
           const senderId = event?.sender?.id;
           if (!senderId || event?.message?.is_echo || senderId === pageId) continue;
 
+          // Meta may retry the same webhook delivery. Claim the message ID before
+          // generating or sending a reply so one incoming DM is handled only once.
+          const messageId = String(event?.message?.mid || '').trim();
+          const eventKey = messageId
+            ? `messenger:${pageId}:${messageId}`
+            : `messenger:${pageId}:${senderId}:${String(event?.timestamp || '')}:${String(event?.message?.text || '').trim()}`;
+          const claimed = await claimWebhookEvent(eventKey, { channel: 'messenger', pageId });
+          if (!claimed) {
+            console.log('[mirrorbot-messenger] Skipping duplicate message event:', { pageId, hasMessageId: Boolean(messageId) });
+            continue;
+          }
+
           const msgText = typeof event?.message?.text === 'string' ? event.message.text.trim() : '';
           const attachments = Array.isArray(event?.message?.attachments)
             ? event.message.attachments
@@ -479,13 +492,17 @@ export async function processMetaWebhookPost(params: {
             params.clientIp
           );
           if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
-            let delivered = false;
-            for (const replyText of aiResult.data.replies) {
-              const sent = await sendMessengerReply(String(senderId), replyText, pageToken);
-              delivered = delivered || sent;
-              if (!sent) deliveryFailed += 1;
+            // Keep the AI's one-or-two chat bubbles in a single Messenger message.
+            const combinedReply = aiResult.data.replies
+              .map((reply) => String(reply || '').trim())
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+            if (combinedReply) {
+              const sent = await sendMessengerReply(String(senderId), combinedReply, pageToken);
+              if (sent) handled += 1;
+              else deliveryFailed += 1;
             }
-            if (delivered) handled += 1;
           }
         }
       }
