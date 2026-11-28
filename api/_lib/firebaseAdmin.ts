@@ -41,28 +41,53 @@ export interface AdminStore {
 let cachedAdminApp: App | null = null;
 let cachedAdminDb: Firestore | null = null;
 
+function parseServiceAccountCandidate(candidate: string): Record<string, any> | null {
+  const normalized = candidate.replace(/^\\uFEFF/, '').trim();
+  if (!normalized) return null;
+  try {
+    const parsed = JSON.parse(normalized);
+    if (parsed && typeof parsed === 'object' && parsed.private_key && parsed.client_email) {
+      if (typeof parsed.private_key === 'string') {
+        parsed.private_key = parsed.private_key.replace(/\\\\n/g, '\n');
+      }
+      return parsed;
+    }
+  } catch {
+    // Try another supported representation below.
+  }
+  return null;
+}
+
 function resolveServiceAccount(): Record<string, any> | null {
   const rawKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim();
   if (rawKey) {
-    try {
-      const jsonStr = rawKey.startsWith('{')
-        ? rawKey
-        : Buffer.from(rawKey, 'base64').toString('utf8');
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && parsed.private_key && parsed.client_email) {
-        if (typeof parsed.private_key === 'string') {
-          parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-        }
-        return parsed;
+    const candidates: string[] = [rawKey];
+    let current = rawKey.replace(/^["']|["']$/g, '').replace(/\\s+/g, '');
+    // Support JSON pasted directly, Base64 JSON, and Base64 values that were
+    // accidentally encoded more than once by an environment-variable workflow.
+    for (let depth = 0; depth < 3; depth += 1) {
+      if (!/^[A-Za-z0-9+/_=-]+$/.test(current) || current.length < 32) break;
+      try {
+        const decoded = Buffer.from(current.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        if (!decoded || decoded === current) break;
+        candidates.push(decoded);
+        const parsed = parseServiceAccountCandidate(decoded);
+        if (parsed) return parsed;
+        current = decoded.trim().replace(/^["']|["']$/g, '').replace(/\\s+/g, '');
+      } catch {
+        break;
       }
-    } catch (err) {
-      console.error('[firebaseAdmin] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY:', err);
     }
+    for (const candidate of candidates) {
+      const parsed = parseServiceAccountCandidate(candidate);
+      if (parsed) return parsed;
+    }
+    console.error('[firebaseAdmin] FIREBASE_SERVICE_ACCOUNT_KEY is set but is not valid service-account JSON (raw or Base64).');
   }
 
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || firebaseClientConfig.projectId;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n').trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\\\n/g, '\n').trim();
 
   if (projectId && clientEmail && privateKey) {
     return {
