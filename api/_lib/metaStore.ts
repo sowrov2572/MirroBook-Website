@@ -1,6 +1,16 @@
 import crypto from 'crypto';
 import { createFirebaseAdminStore, isFirebaseAdminConfigured } from './firebaseAdmin.js';
 import { verifyFirebaseIdToken, type VerifiedFirebaseToken } from '../_handlers/auth/session.js';
+import {
+  DEFAULT_AI_PERSONALITY,
+  DEFAULT_BUSINESS_IDENTITY,
+  sanitizeAiPersonality,
+  sanitizeBusinessIdentity,
+  type MirrorBotAiPersonality,
+  type MirrorBotBusinessIdentity,
+} from './aiPromptBuilder.js';
+
+export type { MirrorBotAiPersonality, MirrorBotBusinessIdentity };
 
 export type MetaChannelType = 'facebook' | 'messenger' | 'whatsapp';
 
@@ -24,6 +34,7 @@ export interface MetaOAuthStateEntry {
   uid: string;
   channel: MetaChannelType;
   redirectUri: string;
+  returnPath?: string;
   createdAt: number;
 }
 
@@ -37,7 +48,12 @@ export interface MetaOAuthSession {
 }
 
 export type MirrorBotKnowledgeCategory = 'product' | 'faq' | 'policy' | 'offer' | 'general';
-export type MirrorBotKnowledgeSource = 'manual' | 'ai_structured' | 'ai_generated' | 'auto_learned';
+export type MirrorBotKnowledgeSource =
+  | 'manual'
+  | 'ai_structured'
+  | 'ai_generated'
+  | 'auto_learned'
+  | 'website_import';
 
 export interface MirrorBotKnowledgeItem {
   id: string;
@@ -58,6 +74,12 @@ export interface MirrorBotWorkspaceRecord {
   knowledgeText: string;
   knowledgeItems: MirrorBotKnowledgeItem[];
   autoLearnKnowledge: boolean;
+  websiteUrl: string;
+  websiteKnowledgeText: string;
+  websiteImportedAt: string;
+  websitePagesCrawled: number;
+  businessIdentity: MirrorBotBusinessIdentity;
+  aiPersonality: MirrorBotAiPersonality;
   updatedAt: string;
   facebookPage: {
     connected: boolean;
@@ -96,6 +118,12 @@ export interface SafeMirrorBotWorkspace {
   knowledgeText: string;
   knowledgeItems: MirrorBotKnowledgeItem[];
   autoLearnKnowledge: boolean;
+  websiteUrl: string;
+  websiteKnowledgeText: string;
+  websiteImportedAt: string;
+  websitePagesCrawled: number;
+  businessIdentity: MirrorBotBusinessIdentity;
+  aiPersonality: MirrorBotAiPersonality;
   updatedAt: string;
   facebookPage: {
     connected: boolean;
@@ -147,6 +175,57 @@ export function getMetaVerifyToken(): string {
 
 export function getMetaFallbackPageId(): string {
   return (process.env.META_FALLBACK_PAGE_ID || process.env.META_PAGE_ID || '').trim();
+}
+
+export function getWhatsAppEnvConfig(): {
+  configured: boolean;
+  phoneNumberId: string;
+  wabaId: string;
+  accessToken: string;
+} {
+  const phoneNumberId = (
+    process.env.WHATSAPP_PHONE_NUMBER_ID ||
+    process.env.META_WHATSAPP_PHONE_NUMBER_ID ||
+    ''
+  ).trim();
+  const accessToken = (
+    process.env.WHATSAPP_ACCESS_TOKEN ||
+    process.env.META_WHATSAPP_ACCESS_TOKEN ||
+    ''
+  ).trim();
+  const wabaId = (
+    process.env.WHATSAPP_BUSINESS_ACCOUNT_ID ||
+    process.env.META_WABA_ID ||
+    ''
+  ).trim();
+  return {
+    configured: Boolean(phoneNumberId && accessToken),
+    phoneNumberId,
+    wabaId,
+    accessToken,
+  };
+}
+
+export function sanitizeOAuthReturnPath(raw?: string | null): '/mirrorbot' | '/account' {
+  const clean = String(raw || '').trim();
+  if (clean === '/account' || clean.startsWith('/account/')) return '/account';
+  return '/mirrorbot';
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export type DiagnosticStage =
@@ -371,12 +450,16 @@ export async function recordDiagnosticEvent(
         : [];
       const merged = mergeDiagnosticEvents([diagnosticEventsBuffer, remoteItems]);
       diagnosticEventsBuffer = merged;
-      await store.setDoc(DIAGNOSTICS_COLLECTION, 'global', {
-        updatedAt: new Date().toISOString(),
-        events: merged,
-      });
-    } catch {
-      // Keep in-memory diagnostics intact even if Firestore write fails
+      await store.setDoc(
+        DIAGNOSTICS_COLLECTION,
+        'global',
+        stripUndefinedDeep({
+          updatedAt: new Date().toISOString(),
+          events: merged,
+        })
+      );
+    } catch (err: any) {
+      console.error('[metaStore] Failed to persist diagnostic event:', err?.message || err);
     }
   }
 
@@ -443,13 +526,17 @@ export async function recordReplyLog(
       const remoteItems = Array.isArray(doc?.items) ? (doc.items as MirrorBotReplyLogEntry[]) : [];
       merged = mergeAndSortReplyLogs([[normalized], existingMem, remoteItems]);
       replyLogsByTenant.set(tenantUid, merged);
-      await store.setDoc(REPLY_LOGS_COLLECTION, tenantUid, {
-        uid: tenantUid,
-        updatedAt: new Date().toISOString(),
-        items: merged,
-      });
-    } catch {
-      // Keep in-memory log intact even if Admin Firestore is unavailable
+      await store.setDoc(
+        REPLY_LOGS_COLLECTION,
+        tenantUid,
+        stripUndefinedDeep({
+          uid: tenantUid,
+          updatedAt: new Date().toISOString(),
+          items: merged,
+        })
+      );
+    } catch (err: any) {
+      console.error('[metaStore] Failed to persist reply log:', err?.message || err);
     }
   }
 
@@ -768,6 +855,7 @@ const VALID_KNOWLEDGE_SOURCES = new Set<MirrorBotKnowledgeSource>([
   'ai_structured',
   'ai_generated',
   'auto_learned',
+  'website_import',
 ]);
 export const MAX_KNOWLEDGE_ITEMS = 30;
 
@@ -829,11 +917,21 @@ export function createEmptyWorkspace(uid: string): MirrorBotWorkspaceRecord {
     activatedInVault: true,
     businessName: 'My Business',
     workPoints: [],
-    botName: 'Mirror Bot',
+    botName: 'AI Assistant',
     autoReplyEnabled: true,
     knowledgeText: '',
     knowledgeItems: [],
     autoLearnKnowledge: true,
+    websiteUrl: '',
+    websiteKnowledgeText: '',
+    websiteImportedAt: '',
+    websitePagesCrawled: 0,
+    businessIdentity: {
+      ...DEFAULT_BUSINESS_IDENTITY,
+      businessName: 'My Business',
+      botName: 'AI Assistant',
+    },
+    aiPersonality: { ...DEFAULT_AI_PERSONALITY },
     updatedAt: new Date().toISOString(),
     facebookPage: {
       connected: false,
@@ -918,7 +1016,8 @@ export function resolveMetaCallbackUrl(requestOrigin?: string): string {
 export function createOAuthState(
   uid: string,
   channel: MetaChannelType,
-  redirectUri: string
+  redirectUri: string,
+  returnPath?: string
 ): string {
   const now = Date.now();
   for (const [key, entry] of oauthStates.entries()) {
@@ -926,12 +1025,14 @@ export function createOAuthState(
       oauthStates.delete(key);
     }
   }
+  const safeReturnPath = sanitizeOAuthReturnPath(returnPath);
   const nonce = crypto.randomBytes(16).toString('hex');
   const payload = {
     n: nonce,
     u: uid,
     c: channel,
     r: redirectUri,
+    p: safeReturnPath,
     t: now,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -940,7 +1041,13 @@ export function createOAuthState(
     .update(encodedPayload, 'utf8')
     .digest('base64url');
   const state = `${encodedPayload}.${sig}`;
-  oauthStates.set(state, { uid, channel, redirectUri, createdAt: now });
+  oauthStates.set(state, {
+    uid,
+    channel,
+    redirectUri,
+    returnPath: safeReturnPath,
+    createdAt: now,
+  });
   return state;
 }
 
@@ -983,6 +1090,7 @@ export function consumeOAuthState(state: string): MetaOAuthStateEntry | null {
     const uid = typeof parsed?.u === 'string' ? parsed.u : '';
     const channel = parsed?.c as MetaChannelType;
     const redirectUri = typeof parsed?.r === 'string' ? parsed.r : '';
+    const returnPath = sanitizeOAuthReturnPath(parsed?.p);
     const createdAt = typeof parsed?.t === 'number' ? parsed.t : 0;
 
     if (!nonce || !uid || !redirectUri || !createdAt) return null;
@@ -991,7 +1099,7 @@ export function consumeOAuthState(state: string): MetaOAuthStateEntry | null {
     if (consumedStateNonces.has(nonce)) return null;
 
     consumedStateNonces.set(nonce, now);
-    return { uid, channel, redirectUri, createdAt };
+    return { uid, channel, redirectUri, returnPath, createdAt };
   } catch {
     return null;
   }
@@ -1022,19 +1130,23 @@ export async function createOAuthSession(params: {
   if (isFirebaseAdminConfigured()) {
     try {
       const store = createFirebaseAdminStore();
-      await store.setDoc(OAUTH_SESSIONS_COLLECTION, session.id, {
-        ...session,
-        pages: session.pages.map((p) => ({
-          ...p,
-          accessToken: encryptSecretToken(p.accessToken) || '',
-        })),
-        whatsappNumbers: session.whatsappNumbers.map((w) => ({
-          ...w,
-          accessToken: encryptSecretToken(w.accessToken) || '',
-        })),
-      });
-    } catch {
-      // Non-fatal in local preview
+      await store.setDoc(
+        OAUTH_SESSIONS_COLLECTION,
+        session.id,
+        stripUndefinedDeep({
+          ...session,
+          pages: session.pages.map((p) => ({
+            ...p,
+            accessToken: encryptSecretToken(p.accessToken) || '',
+          })),
+          whatsappNumbers: session.whatsappNumbers.map((w) => ({
+            ...w,
+            accessToken: encryptSecretToken(w.accessToken) || '',
+          })),
+        })
+      );
+    } catch (err: any) {
+      console.error('[metaStore] Failed to persist OAuth session:', err?.message || err);
     }
   }
 
@@ -1094,10 +1206,31 @@ function hydrateRecord(uid: string, doc: Record<string, any>): MirrorBotWorkspac
   const base = createEmptyWorkspace(uid);
   const rawFb = doc.facebookPage || {};
   const rawWa = doc.whatsapp || {};
+  const topWebsiteUrl = typeof doc.websiteUrl === 'string' ? doc.websiteUrl.trim().slice(0, 300) : '';
+  const topBusinessName =
+    typeof doc.businessName === 'string' && doc.businessName.trim()
+      ? doc.businessName.trim().slice(0, 100)
+      : base.businessName;
+  const topBotName =
+    typeof doc.botName === 'string' && doc.botName.trim()
+      ? doc.botName.trim().slice(0, 50)
+      : base.botName;
+
+  const businessIdentity = sanitizeBusinessIdentity(doc.businessIdentity, {
+    businessName: topBusinessName,
+    websiteUrl: topWebsiteUrl,
+    businessCategory: typeof rawFb.pageCategory === 'string' ? rawFb.pageCategory : '',
+    contactInformation: typeof rawWa.displayPhone === 'string' ? rawWa.displayPhone : '',
+    botName: topBotName,
+  });
+  const aiPersonality = sanitizeAiPersonality(doc.aiPersonality);
+
   return {
     ...base,
     ...doc,
     uid,
+    businessName: businessIdentity.businessName || topBusinessName,
+    botName: businessIdentity.botName || topBotName,
     activatedInVault: doc.activatedInVault !== false,
     workPoints: Array.isArray(doc.workPoints)
       ? doc.workPoints.map((p: unknown) => String(p).trim()).filter(Boolean).slice(0, 15)
@@ -1105,6 +1238,17 @@ function hydrateRecord(uid: string, doc: Record<string, any>): MirrorBotWorkspac
     knowledgeText: typeof doc.knowledgeText === 'string' ? doc.knowledgeText.slice(0, 8000) : '',
     knowledgeItems: sanitizeKnowledgeItems(doc.knowledgeItems),
     autoLearnKnowledge: doc.autoLearnKnowledge !== false,
+    websiteUrl: topWebsiteUrl || businessIdentity.websiteUrl,
+    websiteKnowledgeText:
+      typeof doc.websiteKnowledgeText === 'string' ? doc.websiteKnowledgeText.slice(0, 10000) : '',
+    websiteImportedAt:
+      typeof doc.websiteImportedAt === 'string' ? doc.websiteImportedAt.slice(0, 64) : '',
+    websitePagesCrawled:
+      typeof doc.websitePagesCrawled === 'number' && Number.isFinite(doc.websitePagesCrawled)
+        ? Math.max(0, Math.min(20, Math.round(doc.websitePagesCrawled)))
+        : 0,
+    businessIdentity,
+    aiPersonality,
     facebookPage: {
       ...base.facebookPage,
       ...rawFb,
@@ -1374,21 +1518,52 @@ export async function saveWorkspaceByUid(
   if (isFirebaseAdminConfigured()) {
     try {
       const store = createFirebaseAdminStore();
-      // Encrypt access tokens at rest before writing to Firestore
-      const persisted: MirrorBotWorkspaceRecord = {
+      // Encrypt access tokens at rest before writing to Firestore (never leave `undefined` fields,
+      // because Firebase Admin Firestore rejects undefined values unless explicitly stripped).
+      const persisted = stripUndefinedDeep({
         ...next,
         facebookPage: {
           ...next.facebookPage,
-          pageAccessToken: encryptSecretToken(next.facebookPage.pageAccessToken),
+          pageAccessToken: encryptSecretToken(next.facebookPage.pageAccessToken) || '',
         },
         whatsapp: {
           ...next.whatsapp,
-          accessToken: encryptSecretToken(next.whatsapp.accessToken),
+          accessToken: encryptSecretToken(next.whatsapp.accessToken) || '',
         },
-      };
+      });
       await store.setDoc(SECRETS_COLLECTION, uid, persisted);
-    } catch {
-      // Keep in-memory state intact even if Admin Firestore is not set in local dev
+
+      // Keep safe, non-secret channel status synchronized in the user's Vault document
+      // so OAuth callbacks and direct connects remain permanently reflected across reloads.
+      if (uid && uid !== 'owner_fallback') {
+        await store.setDoc('mirrorbot_workspaces', uid, {
+          uid,
+          activatedInVault: true,
+          autoReplyEnabled: next.autoReplyEnabled,
+          facebookPageConnected: Boolean(next.facebookPage.connected),
+          facebookPageId: String(next.facebookPage.pageId || '').slice(0, 64),
+          facebookPageName: String(next.facebookPage.pageName || '').slice(0, 120),
+          messengerConnected: Boolean(next.messenger.connected),
+          whatsappConnected: Boolean(next.whatsapp.connected),
+          whatsappPhoneId: String(next.whatsapp.phoneNumberId || '').slice(0, 64),
+          whatsappDisplayPhone: String(
+            next.whatsapp.displayPhone || next.whatsapp.verifiedName || ''
+          ).slice(0, 60),
+          websiteUrl: String(next.websiteUrl || '').slice(0, 300),
+          websiteKnowledgeText: String(next.websiteKnowledgeText || '').slice(0, 10000),
+          websiteImportedAt: String(next.websiteImportedAt || '').slice(0, 64),
+          websitePagesCrawled: Math.max(0, Math.min(20, Math.round(next.websitePagesCrawled || 0))),
+          businessIdentity: sanitizeBusinessIdentity(next.businessIdentity, {
+            businessName: next.businessName,
+            websiteUrl: next.websiteUrl,
+            botName: next.botName,
+          }),
+          aiPersonality: sanitizeAiPersonality(next.aiPersonality),
+          updatedAt: next.updatedAt,
+        });
+      }
+    } catch (err: any) {
+      console.error('[metaStore] Failed to persist workspace to Firestore:', err?.message || err);
     }
   }
 
@@ -1440,6 +1615,12 @@ export async function syncOwnerFallbackWorkspace(data: {
   knowledgeText?: string;
   knowledgeItems?: MirrorBotKnowledgeItem[];
   autoLearnKnowledge?: boolean;
+  websiteUrl?: string;
+  websiteKnowledgeText?: string;
+  websiteImportedAt?: string;
+  websitePagesCrawled?: number;
+  businessIdentity?: Partial<MirrorBotBusinessIdentity>;
+  aiPersonality?: Partial<MirrorBotAiPersonality>;
 }): Promise<void> {
   await saveWorkspaceByUid('owner_fallback', (curr) => ({
     ...curr,
@@ -1457,6 +1638,26 @@ export async function syncOwnerFallbackWorkspace(data: {
       typeof data.autoLearnKnowledge === 'boolean'
         ? data.autoLearnKnowledge
         : curr.autoLearnKnowledge,
+    websiteUrl:
+      typeof data.websiteUrl === 'string' ? data.websiteUrl.trim().slice(0, 300) : curr.websiteUrl,
+    websiteKnowledgeText:
+      typeof data.websiteKnowledgeText === 'string'
+        ? data.websiteKnowledgeText.slice(0, 10000)
+        : curr.websiteKnowledgeText,
+    websiteImportedAt:
+      typeof data.websiteImportedAt === 'string'
+        ? data.websiteImportedAt.slice(0, 64)
+        : curr.websiteImportedAt,
+    websitePagesCrawled:
+      typeof data.websitePagesCrawled === 'number' && Number.isFinite(data.websitePagesCrawled)
+        ? Math.max(0, Math.min(20, Math.round(data.websitePagesCrawled)))
+        : curr.websitePagesCrawled,
+    businessIdentity: data.businessIdentity
+      ? sanitizeBusinessIdentity(data.businessIdentity, curr.businessIdentity)
+      : curr.businessIdentity,
+    aiPersonality: data.aiPersonality
+      ? sanitizeAiPersonality(data.aiPersonality, curr.aiPersonality)
+      : curr.aiPersonality,
   }));
 }
 
@@ -1464,6 +1665,7 @@ export async function getOwnerFallbackWorkspace(): Promise<MirrorBotWorkspaceRec
   const rec = await getWorkspaceByUid('owner_fallback');
   const hasCustomData =
     Boolean(rec.knowledgeText.trim()) ||
+    Boolean(rec.websiteKnowledgeText.trim()) ||
     rec.knowledgeItems.length > 0 ||
     rec.workPoints.length > 0 ||
     (rec.businessName && rec.businessName !== 'My Business');
@@ -1481,6 +1683,18 @@ export function toSafeWorkspace(record: MirrorBotWorkspaceRecord): SafeMirrorBot
     knowledgeText: record.knowledgeText || '',
     knowledgeItems: sanitizeKnowledgeItems(record.knowledgeItems),
     autoLearnKnowledge: record.autoLearnKnowledge !== false,
+    websiteUrl: record.websiteUrl || '',
+    websiteKnowledgeText: record.websiteKnowledgeText || '',
+    websiteImportedAt: record.websiteImportedAt || '',
+    websitePagesCrawled: record.websitePagesCrawled || 0,
+    businessIdentity: sanitizeBusinessIdentity(record.businessIdentity, {
+      businessName: record.businessName,
+      websiteUrl: record.websiteUrl,
+      businessCategory: record.facebookPage.pageCategory,
+      contactInformation: record.whatsapp.displayPhone,
+      botName: record.botName,
+    }),
+    aiPersonality: sanitizeAiPersonality(record.aiPersonality),
     updatedAt: record.updatedAt,
     facebookPage: {
       connected: record.facebookPage.connected,

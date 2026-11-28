@@ -44,9 +44,16 @@ import {
   MirrorPOSPaymentStatus,
   MirrorPOSLicenseStatus,
   AdminActivityLog,
+  MirrorBotAddressingStyle,
+  MirrorBotAiPersonality,
+  MirrorBotBusinessIdentity,
+  MirrorBotEmojiStyle,
   MirrorBotKnowledgeCategory,
   MirrorBotKnowledgeItem,
   MirrorBotKnowledgeSource,
+  MirrorBotLanguagePreference,
+  MirrorBotPersonalityPreset,
+  MirrorBotReplyLength,
   MirrorBotVaultWorkspace,
   generateDeterministicLicenseKey,
 } from '../types';
@@ -1633,6 +1640,7 @@ const VALID_KB_SOURCES = new Set<MirrorBotKnowledgeSource>([
   'ai_structured',
   'ai_generated',
   'auto_learned',
+  'website_import',
 ]);
 
 function sanitizeVaultKnowledgeItems(raw: unknown): MirrorBotKnowledgeItem[] {
@@ -1661,12 +1669,107 @@ function sanitizeVaultKnowledgeItems(raw: unknown): MirrorBotKnowledgeItem[] {
   return cleaned;
 }
 
+const VALID_VAULT_PERSONALITIES = new Set<MirrorBotPersonalityPreset>([
+  'friendly_helpful',
+  'professional',
+  'sales_expert',
+  'casual_conversational',
+  'customer_support',
+  'custom',
+]);
+const VALID_VAULT_REPLY_LENGTHS = new Set<MirrorBotReplyLength>(['short', 'balanced', 'detailed']);
+const VALID_VAULT_LANGUAGES = new Set<MirrorBotLanguagePreference>([
+  'auto_detect',
+  'bangla',
+  'english',
+  'banglish',
+  'custom',
+]);
+const VALID_VAULT_EMOJIS = new Set<MirrorBotEmojiStyle>(['none', 'minimal', 'natural']);
+const VALID_VAULT_ADDRESSING = new Set<MirrorBotAddressingStyle>([
+  'formal',
+  'friendly',
+  'casual',
+  'custom',
+]);
+
+export const DEFAULT_VAULT_AI_PERSONALITY: MirrorBotAiPersonality = {
+  personality: 'friendly_helpful',
+  customPersonality: '',
+  replyLength: 'balanced',
+  languagePreference: 'auto_detect',
+  customLanguage: '',
+  emojiStyle: 'minimal',
+  greetingStyle: '',
+  customerAddressingStyle: 'friendly',
+  customAddressingStyle: '',
+  specialInstructions: '',
+};
+
+export function sanitizeVaultBusinessIdentity(
+  raw: unknown,
+  fallback?: Partial<MirrorBotBusinessIdentity>
+): MirrorBotBusinessIdentity {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const fb = fallback || {};
+  const s = (v: unknown, max: number) =>
+    typeof v === 'string' ? v.trim().slice(0, max) : '';
+  return {
+    businessName: s(obj.businessName ?? fb.businessName, 100),
+    businessDescription: s(obj.businessDescription ?? fb.businessDescription, 1000),
+    websiteUrl: s(obj.websiteUrl ?? fb.websiteUrl, 300),
+    businessCategory: s(obj.businessCategory ?? fb.businessCategory, 100),
+    contactInformation: s(obj.contactInformation ?? fb.contactInformation, 300),
+    botName: s(obj.botName ?? fb.botName, 50),
+    botDescription: s(obj.botDescription ?? fb.botDescription, 400),
+  };
+}
+
+export function sanitizeVaultAiPersonality(
+  raw: unknown,
+  fallback?: Partial<MirrorBotAiPersonality>
+): MirrorBotAiPersonality {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const fb = fallback || {};
+  const s = (v: unknown, max: number) =>
+    typeof v === 'string' ? v.trim().slice(0, max) : '';
+  const p = s(obj.personality ?? fb.personality ?? 'friendly_helpful', 40).toLowerCase() as MirrorBotPersonalityPreset;
+  const len = s(obj.replyLength ?? fb.replyLength ?? 'balanced', 20).toLowerCase() as MirrorBotReplyLength;
+  const lang = s(obj.languagePreference ?? fb.languagePreference ?? 'auto_detect', 30).toLowerCase() as MirrorBotLanguagePreference;
+  const emoji = s(obj.emojiStyle ?? fb.emojiStyle ?? 'minimal', 20).toLowerCase() as MirrorBotEmojiStyle;
+  const addr = s(obj.customerAddressingStyle ?? fb.customerAddressingStyle ?? 'friendly', 20).toLowerCase() as MirrorBotAddressingStyle;
+
+  return {
+    personality: VALID_VAULT_PERSONALITIES.has(p) ? p : 'friendly_helpful',
+    customPersonality: s(obj.customPersonality ?? fb.customPersonality, 600),
+    replyLength: VALID_VAULT_REPLY_LENGTHS.has(len) ? len : 'balanced',
+    languagePreference: VALID_VAULT_LANGUAGES.has(lang) ? lang : 'auto_detect',
+    customLanguage: s(obj.customLanguage ?? fb.customLanguage, 100),
+    emojiStyle: VALID_VAULT_EMOJIS.has(emoji) ? emoji : 'minimal',
+    greetingStyle: s(obj.greetingStyle ?? fb.greetingStyle, 300),
+    customerAddressingStyle: VALID_VAULT_ADDRESSING.has(addr) ? addr : 'friendly',
+    customAddressingStyle: s(obj.customAddressingStyle ?? fb.customAddressingStyle, 150),
+    specialInstructions: s(obj.specialInstructions ?? fb.specialInstructions, 1200),
+  };
+}
+
 function mapMirrorBotWorkspaceDoc(uid: string, raw: Record<string, any>): MirrorBotVaultWorkspace {
+  const topBusinessName = String(raw.businessName || 'My Business').slice(0, 100);
+  const topBotName = String(raw.botName || 'AI Assistant').slice(0, 50);
+  const topWebsiteUrl = typeof raw.websiteUrl === 'string' ? raw.websiteUrl.slice(0, 300) : '';
+  const businessIdentity = sanitizeVaultBusinessIdentity(raw.businessIdentity, {
+    businessName: topBusinessName,
+    websiteUrl: topWebsiteUrl,
+    contactInformation: String(raw.whatsappDisplayPhone || '').slice(0, 60),
+    botName: topBotName,
+  });
+  const aiPersonality = sanitizeVaultAiPersonality(raw.aiPersonality);
+
   return {
     uid: String(raw.uid || uid),
     activatedInVault: Boolean(raw.activatedInVault),
-    businessName: String(raw.businessName || 'My Business').slice(0, 100),
-    botName: String(raw.botName || 'Mirror Bot').slice(0, 50),
+    businessName: businessIdentity.businessName || topBusinessName,
+    botName: businessIdentity.botName || topBotName,
     workPoints: Array.isArray(raw.workPoints)
       ? raw.workPoints.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 15)
       : [],
@@ -1681,6 +1784,17 @@ function mapMirrorBotWorkspaceDoc(uid: string, raw: Record<string, any>): Mirror
     knowledgeText: typeof raw.knowledgeText === 'string' ? raw.knowledgeText.slice(0, 8000) : '',
     knowledgeItems: sanitizeVaultKnowledgeItems(raw.knowledgeItems),
     autoLearnKnowledge: raw.autoLearnKnowledge !== false,
+    websiteUrl: topWebsiteUrl || businessIdentity.websiteUrl,
+    websiteKnowledgeText:
+      typeof raw.websiteKnowledgeText === 'string' ? raw.websiteKnowledgeText.slice(0, 10000) : '',
+    websiteImportedAt:
+      typeof raw.websiteImportedAt === 'string' ? raw.websiteImportedAt.slice(0, 64) : '',
+    websitePagesCrawled:
+      typeof raw.websitePagesCrawled === 'number' && Number.isFinite(raw.websitePagesCrawled)
+        ? Math.max(0, Math.min(20, Math.round(raw.websitePagesCrawled)))
+        : 0,
+    businessIdentity,
+    aiPersonality,
     createdAt: formatTimestampField(raw.createdAt),
     updatedAt: formatTimestampField(raw.updatedAt),
   };
@@ -1776,6 +1890,8 @@ export async function saveMirrorBotWorkspaceToVault(
     botName: string;
     workPoints: string[];
     autoReplyEnabled?: boolean;
+    businessIdentity?: Partial<MirrorBotBusinessIdentity>;
+    aiPersonality?: Partial<MirrorBotAiPersonality>;
   }
 ): Promise<void> {
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
@@ -1785,11 +1901,24 @@ export async function saveMirrorBotWorkspaceToVault(
   if (!cleanBusinessName) {
     throw new Error('Please enter your business name.');
   }
-  const cleanBotName = updates.botName.trim().slice(0, 50) || 'Mirror Bot';
+  const cleanBotName = updates.botName.trim().slice(0, 50) || 'AI Assistant';
   const cleanPoints = updates.workPoints
     .map((pt) => String(pt || '').trim().slice(0, 140))
     .filter(Boolean)
     .slice(0, 15);
+
+  const sanitizedIdentity = updates.businessIdentity
+    ? sanitizeVaultBusinessIdentity(
+        {
+          ...updates.businessIdentity,
+          businessName: cleanBusinessName,
+          botName: cleanBotName,
+        }
+      )
+    : undefined;
+  const sanitizedPersonality = updates.aiPersonality
+    ? sanitizeVaultAiPersonality(updates.aiPersonality)
+    : undefined;
 
   const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
   const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
@@ -1811,6 +1940,13 @@ export async function saveMirrorBotWorkspaceToVault(
         whatsappConnected: false,
         whatsappPhoneId: '',
         whatsappDisplayPhone: '',
+        businessIdentity:
+          sanitizedIdentity ||
+          sanitizeVaultBusinessIdentity({
+            businessName: cleanBusinessName,
+            botName: cleanBotName,
+          }),
+        aiPersonality: sanitizedPersonality || { ...DEFAULT_VAULT_AI_PERSONALITY },
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1827,7 +1963,40 @@ export async function saveMirrorBotWorkspaceToVault(
     if (typeof updates.autoReplyEnabled === 'boolean') {
       patch.autoReplyEnabled = updates.autoReplyEnabled;
     }
+    if (sanitizedIdentity) {
+      patch.businessIdentity = sanitizedIdentity;
+      if (sanitizedIdentity.websiteUrl) {
+        patch.websiteUrl = sanitizedIdentity.websiteUrl;
+      }
+    }
+    if (sanitizedPersonality) {
+      patch.aiPersonality = sanitizedPersonality;
+    }
     await updateDoc(ref, patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    throw err;
+  }
+}
+
+export async function saveMirrorBotAiPersonalityToVault(
+  uid: string,
+  aiPersonality: MirrorBotAiPersonality
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('You must be signed in to update AI personality settings.');
+  }
+  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
+  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await activateMirrorBotInVault(uid);
+    }
+    await updateDoc(ref, {
+      aiPersonality: sanitizeVaultAiPersonality(aiPersonality),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, docPath);
     throw err;
@@ -1900,6 +2069,10 @@ export async function saveMirrorBotKnowledgeToVault(
     knowledgeText?: string;
     knowledgeItems?: MirrorBotKnowledgeItem[];
     autoLearnKnowledge?: boolean;
+    websiteUrl?: string;
+    websiteKnowledgeText?: string;
+    websiteImportedAt?: string;
+    websitePagesCrawled?: number;
   }
 ): Promise<void> {
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
@@ -1921,6 +2094,21 @@ export async function saveMirrorBotKnowledgeToVault(
     }
     if (typeof updates.autoLearnKnowledge === 'boolean') {
       patch.autoLearnKnowledge = updates.autoLearnKnowledge;
+    }
+    if (typeof updates.websiteUrl === 'string') {
+      patch.websiteUrl = updates.websiteUrl.trim().slice(0, 300);
+    }
+    if (typeof updates.websiteKnowledgeText === 'string') {
+      patch.websiteKnowledgeText = updates.websiteKnowledgeText.slice(0, 10000);
+    }
+    if (typeof updates.websiteImportedAt === 'string') {
+      patch.websiteImportedAt = updates.websiteImportedAt.slice(0, 64);
+    }
+    if (
+      typeof updates.websitePagesCrawled === 'number' &&
+      Number.isFinite(updates.websitePagesCrawled)
+    ) {
+      patch.websitePagesCrawled = Math.max(0, Math.min(20, Math.round(updates.websitePagesCrawled)));
     }
     await updateDoc(ref, patch);
   } catch (err) {

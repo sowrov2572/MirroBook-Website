@@ -1,10 +1,13 @@
 import { getGeminiApiKey } from '../../_lib/gemini.js';
 import {
+  getWhatsAppEnvConfig,
   getWorkspaceByUid,
   toSafeWorkspace,
   verifyCallerAuth,
   type SafeMirrorBotWorkspace,
 } from '../../_lib/metaStore.js';
+
+const OWNER_ADMIN_EMAIL = 'khansaheb2572@gmail.com';
 
 export interface MetaStatusResult {
   status: number;
@@ -13,6 +16,8 @@ export interface MetaStatusResult {
     authenticated: boolean;
     geminiReady: boolean;
     metaOAuthConfigured: boolean;
+    envWhatsAppConfigured: boolean;
+    envWhatsAppPhoneId?: string;
     workspace: SafeMirrorBotWorkspace | null;
   };
 }
@@ -35,12 +40,17 @@ export async function processMetaStatus(
         authenticated: false,
         geminiReady,
         metaOAuthConfigured,
+        envWhatsAppConfigured: false,
         workspace: null,
       },
     };
   }
 
   const workspace = await getWorkspaceByUid(caller.uid);
+  const isOwner =
+    Boolean(caller.emailVerified) &&
+    String(caller.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+  const envWa = isOwner ? getWhatsAppEnvConfig() : null;
 
   return {
     status: 200,
@@ -49,6 +59,8 @@ export async function processMetaStatus(
       authenticated: true,
       geminiReady,
       metaOAuthConfigured,
+      envWhatsAppConfigured: Boolean(envWa?.configured),
+      envWhatsAppPhoneId: envWa?.configured ? envWa.phoneNumberId : undefined,
       workspace: toSafeWorkspace(workspace),
     },
   };

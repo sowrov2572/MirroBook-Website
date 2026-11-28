@@ -82,10 +82,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
+const unavailableModels = new Map<string, number>();
+const UNAVAILABLE_MODEL_TTL_MS = 10 * 60 * 1000;
+
 /**
  * Calls Gemini with exponential backoff retries on transient 503/high-demand spikes,
- * per-attempt timeout guards, and automatic failover to gemini-3.1-flash-lite
- * so live customer replies stay fast and reliable.
+ * per-attempt timeout guards, 404 model caching, and automatic failover to
+ * gemini-3.1-flash-lite so live customer replies stay fast and reliable.
  */
 export async function generateMirrorBotContent(
   params: Omit<GenerateContentParameters, 'model'> & {
@@ -98,10 +101,22 @@ export async function generateMirrorBotContent(
   const envOverride = (process.env.GEMINI_MODEL || '').trim();
   const { timeoutMs = 20000, maxAttemptsPerModel = 2, model: requestedModel, ...sdkParams } = params;
   const primaryModel = requestedModel || envOverride || MIRRORBOT_GEMINI_MODEL;
-  const candidateModels =
+  const rawCandidates =
     primaryModel === MIRRORBOT_FALLBACK_MODEL
       ? [MIRRORBOT_FALLBACK_MODEL]
       : [primaryModel, MIRRORBOT_FALLBACK_MODEL];
+
+  const now = Date.now();
+  const activeCandidates = rawCandidates.filter((m) => {
+    const failedAt = unavailableModels.get(m);
+    if (!failedAt) return true;
+    if (now - failedAt > UNAVAILABLE_MODEL_TTL_MS) {
+      unavailableModels.delete(m);
+      return true;
+    }
+    return false;
+  });
+  const candidateModels = activeCandidates.length > 0 ? activeCandidates : rawCandidates;
 
   let lastError: unknown = null;
 
@@ -122,7 +137,11 @@ export async function generateMirrorBotContent(
       } catch (err) {
         lastError = err;
         const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
-        if (isModelNotFoundError(err) || msg.includes('timed out')) {
+        if (isModelNotFoundError(err)) {
+          unavailableModels.set(model, Date.now());
+          break;
+        }
+        if (msg.includes('timed out')) {
           // Immediately fail over to the next faster candidate model
           break;
         }

@@ -1,5 +1,6 @@
 import { getGeminiApiKey, MIRRORBOT_GEMINI_MODEL } from '../../_lib/gemini.js';
 import { isFirebaseAdminConfigured } from '../../_lib/firebaseAdmin.js';
+import { buildBusinessContextFromTenantWorkspace } from '../../_lib/aiPromptBuilder.js';
 import {
   getDiagnosticEvents,
   getGraphApiVersion,
@@ -12,7 +13,7 @@ import {
   subscribeFacebookPageWebhook,
   verifyCallerAuth,
 } from '../../_lib/metaStore.js';
-import { processMirrorBotChat } from './chat.js';
+import { processMirrorBotChat, type MirrorBotBusinessContext } from './chat.js';
 
 const OWNER_ADMIN_EMAIL = 'khansaheb2572@gmail.com';
 
@@ -146,19 +147,28 @@ export async function processMetaDiagnosticsGet(
     error: null,
   };
 
+  const appWebhookCheck: Record<string, any> = {
+    status: 'SKIPPED',
+    callbackUrl: null,
+    active: false,
+    fields: [],
+    hasMessagesField: false,
+    error: null,
+  };
+
   let resolvedPageId = creds.pageId;
 
   if (creds.pageAccessToken) {
-    // 1. Validate Page identity via /me using Page Access Token
+    // 1. Validate Page identity via /me using Page Access Token (note: `tasks` is not a valid Page node field)
     const meRes = await fetchJsonWithTimeout(
-      `https://graph.facebook.com/${version}/me?fields=id,name,category,tasks`,
+      `https://graph.facebook.com/${version}/me?fields=id,name,category`,
       { headers: { Authorization: `Bearer ${creds.pageAccessToken}` } }
     );
     if (meRes.ok && meRes.json?.id) {
       resolvedPageId = String(meRes.json.id);
       pageTokenCheck.pageId = resolvedPageId;
       pageTokenCheck.pageName = String(meRes.json.name || creds.pageName || '');
-      pageTokenCheck.pageTasks = Array.isArray(meRes.json.tasks) ? meRes.json.tasks : [];
+      pageTokenCheck.pageCategory = String(meRes.json.category || '');
       pageTokenCheck.tokenValid = true;
       pageTokenCheck.status = 'PASS';
     } else {
@@ -251,6 +261,56 @@ export async function processMetaDiagnosticsGet(
     };
   }
 
+  // 4. Inspect App-level Webhook subscriptions (/{appId}/subscriptions) using App Token
+  if (appId && appSecret) {
+    const appToken = `${appId}|${appSecret}`;
+    const appSubRes = await fetchJsonWithTimeout(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(appId)}/subscriptions`,
+      { headers: { Authorization: `Bearer ${appToken}` } }
+    );
+    if (appSubRes.ok && Array.isArray(appSubRes.json?.data)) {
+      const pageSub = appSubRes.json.data.find(
+        (s: any) => String(s?.object || '').toLowerCase() === 'page'
+      );
+      if (pageSub) {
+        const fields = Array.isArray(pageSub.fields)
+          ? pageSub.fields.map((f: any) => (typeof f === 'string' ? f : String(f?.name || ''))).filter(Boolean)
+          : [];
+        appWebhookCheck.callbackUrl = typeof pageSub.callback_url === 'string' ? pageSub.callback_url : null;
+        appWebhookCheck.active = Boolean(pageSub.active);
+        appWebhookCheck.fields = fields;
+        appWebhookCheck.hasMessagesField = fields.includes('messages');
+        const urlOk = Boolean(
+          appWebhookCheck.callbackUrl &&
+            appWebhookCheck.callbackUrl.includes('/api/mirrorbot/meta-webhook')
+        );
+        appWebhookCheck.status =
+          appWebhookCheck.active && appWebhookCheck.hasMessagesField && urlOk ? 'PASS' : 'FAIL';
+        if (!urlOk) {
+          appWebhookCheck.error = {
+            message: `Callback URL does not point to /api/mirrorbot/meta-webhook (currently: ${appWebhookCheck.callbackUrl || 'empty'}).`,
+          };
+        } else if (!appWebhookCheck.hasMessagesField) {
+          appWebhookCheck.error = {
+            message: 'App-level Page webhook is missing the "messages" field subscription.',
+          };
+        }
+      } else {
+        appWebhookCheck.status = 'FAIL';
+        appWebhookCheck.error = {
+          message: 'No "page" webhook subscription found in Meta App Dashboard.',
+        };
+      }
+    } else {
+      appWebhookCheck.status = 'FAIL';
+      appWebhookCheck.error = {
+        httpStatus: appSubRes.status,
+        code: appSubRes.json?.error?.code,
+        message: appSubRes.json?.error?.message || 'Could not inspect App webhook subscriptions.',
+      };
+    }
+  }
+
   let geminiCheck: Record<string, any> = {
     status: geminiConfigured ? 'CONFIGURED' : 'FAIL',
     model: MIRRORBOT_GEMINI_MODEL,
@@ -262,21 +322,22 @@ export async function processMetaDiagnosticsGet(
   if (options?.checkGemini && geminiConfigured) {
     const start = Date.now();
     const ownerWs = (await getWorkspaceByUid(auth.caller.uid)) || (await getOwnerFallbackWorkspace());
-    const testRes = await processMirrorBotChat(
-      {
-        business: {
-          businessName: ownerWs?.businessName || 'MirrorBook',
+    const diagBusiness: MirrorBotBusinessContext = ownerWs
+      ? (buildBusinessContextFromTenantWorkspace(ownerWs, 'messenger') as MirrorBotBusinessContext)
+      : {
+          businessName: 'MirrorBook',
           businessCategory: 'Creative Studio',
-          whatYouWorkWith:
-            ownerWs?.workPoints?.join(', ') || 'Graphic design, video editing, web development, MirrorPOS, Mirror Bot',
+          whatYouWorkWith: 'Graphic design, video editing, web development, MirrorPOS, Mirror Bot',
           openingHours: '10:00 AM - 10:00 PM',
           deliveryInfo: 'Online delivery',
           codAvailable: false,
-          botName: ownerWs?.botName || 'Mirror Bot',
-          knowledgeText: ownerWs?.knowledgeText || '',
-          knowledgeItems: ownerWs?.knowledgeItems || [],
-        },
-        message: 'Hello, what services does MirrorBook offer?',
+          botName: 'AI Assistant',
+          channel: 'messenger',
+        };
+    const testRes = await processMirrorBotChat(
+      {
+        business: diagBusiness,
+        message: 'Hello, what services do you offer?',
         fastWebhookMode: true,
       },
       'admin-diag-ping'
@@ -304,6 +365,7 @@ export async function processMetaDiagnosticsGet(
       envStatus,
       pageTokenCheck,
       subscriptionCheck,
+      appWebhookCheck,
       geminiCheck,
       externalUserRequirementNote:
         'For external Facebook accounts (non-Admin/Developer/Tester) to receive automatic Messenger replies, the Meta App must be in Live Mode with approved pages_messaging Advanced Access.',
@@ -384,25 +446,25 @@ export async function processMetaDiagnosticsPost(
   if (action === 'test_pipeline') {
     const message =
       String(body?.message || '').trim().slice(0, 500) ||
-      'হ্যালো, MirrorBook-এর সার্ভিস ও প্রাইসিং সম্পর্কে জানতে চাই।';
+      'হ্যালো, আপনাদের সার্ভিস ও প্রাইসিং সম্পর্কে জানতে চাই।';
     const start = Date.now();
     const ws = (await getWorkspaceByUid(auth.caller.uid)) || (await getOwnerFallbackWorkspace());
-
-    const result = await processMirrorBotChat(
-      {
-        business: {
-          businessName: ws?.businessName || 'MirrorBook',
-          businessCategory: ws?.facebookPage?.pageCategory || 'Creative Studio & Digital Solutions',
-          whatYouWorkWith:
-            ws?.workPoints?.join(', ') ||
-            'Graphic design, video editing, web development, MirrorPOS, Mirror Bot',
+    const pipelineBusiness: MirrorBotBusinessContext = ws
+      ? (buildBusinessContextFromTenantWorkspace(ws, 'messenger') as MirrorBotBusinessContext)
+      : {
+          businessName: 'MirrorBook',
+          businessCategory: 'Creative Studio & Digital Solutions',
+          whatYouWorkWith: 'Graphic design, video editing, web development, MirrorPOS, Mirror Bot',
           openingHours: '10:00 AM – 10:00 PM',
           deliveryInfo: 'Online delivery',
           codAvailable: false,
-          botName: ws?.botName || 'Mirror Bot',
-          knowledgeText: ws?.knowledgeText || '',
-          knowledgeItems: ws?.knowledgeItems || [],
-        },
+          botName: 'AI Assistant',
+          channel: 'messenger',
+        };
+
+    const result = await processMirrorBotChat(
+      {
+        business: pipelineBusiness,
         message,
         fastWebhookMode: true,
       },

@@ -1,7 +1,12 @@
 import {
+  sanitizeAiPersonality,
+  sanitizeBusinessIdentity,
+} from '../../_lib/aiPromptBuilder.js';
+import {
   getChannelRouteOwner,
   getGraphApiVersion,
   getOAuthSession,
+  getWhatsAppEnvConfig,
   getWorkspaceByUid,
   recordDiagnosticEvent,
   sanitizeKnowledgeItems,
@@ -31,6 +36,53 @@ async function subscribeWabaWebhook(wabaId: string, accessToken: string): Promis
   }
 }
 
+async function verifyWhatsAppCredentials(
+  phoneNumberId: string,
+  accessToken: string
+): Promise<{
+  ok: boolean;
+  displayPhone?: string;
+  verifiedName?: string;
+  errorMessage?: string;
+}> {
+  const version = getGraphApiVersion();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      }
+    );
+    const json: any = await res.json().catch(() => null);
+    if (!res.ok || !json?.id) {
+      return {
+        ok: false,
+        errorMessage:
+          json?.error?.message ||
+          `Meta Graph API rejected this Phone Number ID or Access Token (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      displayPhone: String(json.display_phone_number || phoneNumberId),
+      verifiedName: String(json.verified_name || 'WhatsApp Business'),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      errorMessage:
+        err?.name === 'AbortError'
+          ? 'Timed out while verifying WhatsApp credentials with Meta.'
+          : err?.message || 'Could not reach Meta Graph API to verify WhatsApp credentials.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function processMetaConnect(
   body: Record<string, any>,
   authorizationHeader?: string
@@ -50,35 +102,97 @@ export async function processMetaConnect(
   const action = String(body?.action || '').trim();
 
   if (action === 'save_profile') {
-    const businessName = String(body.businessName || '').trim().slice(0, 100);
-    const botName = String(body.botName || '').trim().slice(0, 50) || 'Mirror Bot';
-    const rawPoints = Array.isArray(body.workPoints) ? body.workPoints : [];
+    const incomingIdentity =
+      body.businessIdentity && typeof body.businessIdentity === 'object'
+        ? body.businessIdentity
+        : {};
+    const businessName = String(
+      incomingIdentity.businessName || body.businessName || ''
+    )
+      .trim()
+      .slice(0, 100);
+    const rawBotName = String(
+      incomingIdentity.botName !== undefined ? incomingIdentity.botName : body.botName ?? ''
+    )
+      .trim()
+      .slice(0, 50);
+    const botName = rawBotName || 'AI Assistant';
+    const rawPoints = Array.isArray(body.workPoints) ? body.workPoints : null;
     const workPoints = rawPoints
-      .map((item: unknown) => String(item || '').trim().slice(0, 140))
-      .filter(Boolean)
-      .slice(0, 15);
+      ? rawPoints
+          .map((item: unknown) => String(item || '').trim().slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 15)
+      : null;
     const hasKnowledgeText = typeof body.knowledgeText === 'string';
     const hasKnowledgeItems = Array.isArray(body.knowledgeItems);
     const hasAutoLearn = typeof body.autoLearnKnowledge === 'boolean';
+    const hasWebsiteUrl =
+      typeof incomingIdentity.websiteUrl === 'string' || typeof body.websiteUrl === 'string';
+    const rawWebsiteUrl = String(
+      incomingIdentity.websiteUrl !== undefined
+        ? incomingIdentity.websiteUrl
+        : body.websiteUrl ?? ''
+    )
+      .trim()
+      .slice(0, 300);
+    const hasWebsiteKnowledge =
+      typeof body.websiteKnowledgeText === 'string' && body.websiteKnowledgeText.trim().length > 0;
+    const hasWebsiteImportedAt =
+      typeof body.websiteImportedAt === 'string' && body.websiteImportedAt.trim().length > 0;
+    const hasWebsitePages =
+      typeof body.websitePagesCrawled === 'number' &&
+      Number.isFinite(body.websitePagesCrawled) &&
+      body.websitePagesCrawled > 0;
+    const hasAiPersonality = Boolean(body.aiPersonality && typeof body.aiPersonality === 'object');
 
     if (!businessName) {
       return { status: 400, data: { success: false, error: 'Please enter your business name.' } };
     }
 
-    const updated = await saveWorkspaceByUid(uid, (curr) => ({
-      ...curr,
-      activatedInVault: true,
-      businessName,
-      botName,
-      workPoints,
-      knowledgeText: hasKnowledgeText ? body.knowledgeText.slice(0, 8000) : curr.knowledgeText,
-      knowledgeItems: hasKnowledgeItems
-        ? sanitizeKnowledgeItems(body.knowledgeItems)
-        : curr.knowledgeItems,
-      autoLearnKnowledge: hasAutoLearn ? Boolean(body.autoLearnKnowledge) : curr.autoLearnKnowledge,
-      autoReplyEnabled:
-        typeof body.autoReplyEnabled === 'boolean' ? body.autoReplyEnabled : curr.autoReplyEnabled,
-    }));
+    const updated = await saveWorkspaceByUid(uid, (curr) => {
+      const nextWebsiteUrl = hasWebsiteUrl ? rawWebsiteUrl : curr.websiteUrl;
+      const nextIdentity = sanitizeBusinessIdentity(
+        {
+          ...curr.businessIdentity,
+          ...incomingIdentity,
+          businessName,
+          botName: rawBotName || curr.businessIdentity?.botName || botName,
+          websiteUrl: nextWebsiteUrl,
+        },
+        curr.businessIdentity
+      );
+      const nextPersonality = hasAiPersonality
+        ? sanitizeAiPersonality(body.aiPersonality, curr.aiPersonality)
+        : curr.aiPersonality;
+
+      return {
+        ...curr,
+        activatedInVault: true,
+        businessName: nextIdentity.businessName || businessName,
+        botName: nextIdentity.botName || botName,
+        workPoints: workPoints !== null ? workPoints : curr.workPoints,
+        knowledgeText: hasKnowledgeText ? body.knowledgeText.slice(0, 8000) : curr.knowledgeText,
+        knowledgeItems: hasKnowledgeItems
+          ? sanitizeKnowledgeItems(body.knowledgeItems)
+          : curr.knowledgeItems,
+        autoLearnKnowledge: hasAutoLearn ? Boolean(body.autoLearnKnowledge) : curr.autoLearnKnowledge,
+        websiteUrl: nextWebsiteUrl,
+        websiteKnowledgeText: hasWebsiteKnowledge
+          ? body.websiteKnowledgeText.slice(0, 10000)
+          : curr.websiteKnowledgeText,
+        websiteImportedAt: hasWebsiteImportedAt
+          ? body.websiteImportedAt.slice(0, 64)
+          : curr.websiteImportedAt,
+        websitePagesCrawled: hasWebsitePages
+          ? Math.max(0, Math.min(20, Math.round(body.websitePagesCrawled)))
+          : curr.websitePagesCrawled,
+        businessIdentity: nextIdentity,
+        aiPersonality: nextPersonality,
+        autoReplyEnabled:
+          typeof body.autoReplyEnabled === 'boolean' ? body.autoReplyEnabled : curr.autoReplyEnabled,
+      };
+    });
 
     const isOwner =
       Boolean(caller.emailVerified) &&
@@ -91,6 +205,40 @@ export async function processMetaConnect(
         knowledgeText: updated.knowledgeText,
         knowledgeItems: updated.knowledgeItems,
         autoLearnKnowledge: updated.autoLearnKnowledge,
+        websiteUrl: updated.websiteUrl,
+        websiteKnowledgeText: updated.websiteKnowledgeText,
+        websiteImportedAt: updated.websiteImportedAt,
+        websitePagesCrawled: updated.websitePagesCrawled,
+        businessIdentity: updated.businessIdentity,
+        aiPersonality: updated.aiPersonality,
+      });
+    }
+
+    return {
+      status: 200,
+      data: { success: true, workspace: toSafeWorkspace(updated) },
+    };
+  }
+
+  if (action === 'save_personality') {
+    if (!body.aiPersonality || typeof body.aiPersonality !== 'object') {
+      return {
+        status: 400,
+        data: { success: false, error: 'Missing AI personality configuration payload.' },
+      };
+    }
+
+    const updated = await saveWorkspaceByUid(uid, (curr) => ({
+      ...curr,
+      aiPersonality: sanitizeAiPersonality(body.aiPersonality, curr.aiPersonality),
+    }));
+
+    const isOwner =
+      Boolean(caller.emailVerified) &&
+      String(caller.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+    if (isOwner) {
+      await syncOwnerFallbackWorkspace({
+        aiPersonality: updated.aiPersonality,
       });
     }
 
@@ -278,9 +426,224 @@ export async function processMetaConnect(
       },
     }));
 
+    await recordDiagnosticEvent(
+      {
+        stage: 'WEBHOOK_VALIDATED',
+        channel: 'whatsapp',
+        pageId: wa.phoneNumberId,
+        success: true,
+        detail: `WhatsApp connected via selection (${wa.displayPhone || wa.phoneNumberId})`,
+      },
+      true
+    );
+
     return {
       status: 200,
       data: { success: true, webhookSubscribed: subscribed, workspace: toSafeWorkspace(updated) },
+    };
+  }
+
+  if (action === 'get_session') {
+    const sessionId = String(body.sessionId || '').trim();
+    const session = await getOAuthSession(sessionId);
+    if (!session || session.uid !== uid) {
+      return {
+        status: 404,
+        data: {
+          success: false,
+          error: 'OAuth session expired or not found. Please click Connect again.',
+        },
+      };
+    }
+
+    const pages = await Promise.all(
+      session.pages.map(async (p) => {
+        const ownerUid = await getChannelRouteOwner('page', p.id);
+        return {
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          alreadyConnectedToOther: Boolean(ownerUid && ownerUid !== uid),
+          alreadyConnectedToSelf: Boolean(ownerUid && ownerUid === uid),
+        };
+      })
+    );
+
+    const whatsappNumbers = await Promise.all(
+      session.whatsappNumbers.map(async (w) => {
+        const ownerUid = await getChannelRouteOwner('wa', w.phoneNumberId);
+        return {
+          wabaId: w.wabaId,
+          wabaName: w.wabaName,
+          phoneNumberId: w.phoneNumberId,
+          displayPhone: w.displayPhone,
+          verifiedName: w.verifiedName,
+          alreadyConnectedToOther: Boolean(ownerUid && ownerUid !== uid),
+          alreadyConnectedToSelf: Boolean(ownerUid && ownerUid === uid),
+        };
+      })
+    );
+
+    return {
+      status: 200,
+      data: {
+        success: true,
+        sessionId: session.id,
+        channel: session.channel,
+        pages,
+        whatsappNumbers,
+      },
+    };
+  }
+
+  if (action === 'connect_whatsapp_manual' || action === 'connect_whatsapp_env') {
+    let phoneNumberId = '';
+    let accessToken = '';
+    let wabaId = '';
+
+    if (action === 'connect_whatsapp_env') {
+      const isOwner =
+        Boolean(caller.emailVerified) &&
+        String(caller.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+      if (!isOwner) {
+        return {
+          status: 403,
+          data: {
+            success: false,
+            error: 'Only the workspace owner admin can sync server environment WhatsApp credentials.',
+          },
+        };
+      }
+      const envWa = getWhatsAppEnvConfig();
+      if (!envWa.configured) {
+        return {
+          status: 400,
+          data: {
+            success: false,
+            error:
+              'WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN are not configured on the server yet.',
+          },
+        };
+      }
+      phoneNumberId = envWa.phoneNumberId;
+      accessToken = envWa.accessToken;
+      wabaId = envWa.wabaId;
+    } else {
+      phoneNumberId = String(body.phoneNumberId || '').trim();
+      accessToken = String(body.accessToken || '').trim();
+      wabaId = String(body.wabaId || '').trim();
+    }
+
+    if (!/^\d{5,32}$/.test(phoneNumberId)) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error:
+            'সঠিক WhatsApp Phone Number ID দিন (শুধু সংখ্যা)। (Please enter a valid numeric WhatsApp Phone Number ID.)',
+        },
+      };
+    }
+
+    if (wabaId && !/^\d{5,32}$/.test(wabaId)) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error:
+            'WABA ID দিলে সেটি শুধু সংখ্যা হতে হবে। (If provided, WABA ID must be numeric.)',
+        },
+      };
+    }
+
+    if (accessToken.length < 20 || accessToken.length > 2048) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error:
+            'সঠিক WhatsApp Cloud API Access Token দিন। (Please enter a valid WhatsApp Cloud API Access Token.)',
+        },
+      };
+    }
+
+    const existingWaOwner = await getChannelRouteOwner('wa', phoneNumberId);
+    if (existingWaOwner && existingWaOwner !== uid) {
+      return {
+        status: 409,
+        data: {
+          success: false,
+          code: 'WA_ALREADY_CONNECTED',
+          error:
+            'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। (This WhatsApp number is already connected to another Mirror Bot account.)',
+        },
+      };
+    }
+
+    const currentWs = await getWorkspaceByUid(uid);
+    if (
+      currentWs.whatsapp.connected &&
+      currentWs.whatsapp.phoneNumberId &&
+      currentWs.whatsapp.phoneNumberId !== phoneNumberId
+    ) {
+      return {
+        status: 409,
+        data: {
+          success: false,
+          code: 'ONE_WA_LIMIT',
+          error:
+            'একটি অ্যাকাউন্ট থেকে শুধুমাত্র ১টি হোয়াটসঅ্যাপ নম্বর কানেক্ট করা যাবে। নতুন নম্বর যোগ করতে আগে বর্তমান নম্বরটি ডিসকানেক্ট করুন। (Only 1 WhatsApp number can be connected per account. Disconnect your current number first.)',
+        },
+      };
+    }
+
+    const verification = await verifyWhatsAppCredentials(phoneNumberId, accessToken);
+    if (!verification.ok) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error:
+            verification.errorMessage ||
+            'WhatsApp Phone Number ID বা Access Token ভেরিফাই করা যায়নি। (Could not verify WhatsApp credentials with Meta.)',
+        },
+      };
+    }
+
+    const subscribed = wabaId ? await subscribeWabaWebhook(wabaId, accessToken) : false;
+    const nowIso = new Date().toISOString();
+
+    const updated = await saveWorkspaceByUid(uid, (curr) => ({
+      ...curr,
+      whatsapp: {
+        connected: true,
+        wabaId,
+        phoneNumberId,
+        displayPhone: verification.displayPhone || phoneNumberId,
+        verifiedName: verification.verifiedName || 'WhatsApp Business',
+        connectedAt: nowIso,
+        accessToken,
+      },
+    }));
+
+    await recordDiagnosticEvent(
+      {
+        stage: 'WEBHOOK_VALIDATED',
+        channel: 'whatsapp',
+        pageId: phoneNumberId,
+        success: true,
+        detail: `WhatsApp connected via ${action === 'connect_whatsapp_env' ? 'server env' : 'direct Cloud API'} (${verification.displayPhone || phoneNumberId})`,
+      },
+      true
+    );
+
+    return {
+      status: 200,
+      data: {
+        success: true,
+        webhookSubscribed: subscribed,
+        workspace: toSafeWorkspace(updated),
+      },
     };
   }
 

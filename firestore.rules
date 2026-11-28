@@ -278,6 +278,40 @@ service cloud.firestore {
         && data.timestamp is timestamp;
     }
 
+    function isValidMirrorBotBusinessIdentity(m) {
+      return m is map
+        && m.keys().hasOnly([
+          'businessName', 'businessDescription', 'websiteUrl', 'businessCategory',
+          'contactInformation', 'botName', 'botDescription'
+        ])
+        && (!('businessName' in m) || (m.businessName is string && m.businessName.size() <= 100))
+        && (!('businessDescription' in m) || (m.businessDescription is string && m.businessDescription.size() <= 1000))
+        && (!('websiteUrl' in m) || (m.websiteUrl is string && m.websiteUrl.size() <= 300))
+        && (!('businessCategory' in m) || (m.businessCategory is string && m.businessCategory.size() <= 100))
+        && (!('contactInformation' in m) || (m.contactInformation is string && m.contactInformation.size() <= 300))
+        && (!('botName' in m) || (m.botName is string && m.botName.size() <= 50))
+        && (!('botDescription' in m) || (m.botDescription is string && m.botDescription.size() <= 400));
+    }
+
+    function isValidMirrorBotAiPersonality(m) {
+      return m is map
+        && m.keys().hasOnly([
+          'personality', 'customPersonality', 'replyLength', 'languagePreference',
+          'customLanguage', 'emojiStyle', 'greetingStyle', 'customerAddressingStyle',
+          'customAddressingStyle', 'specialInstructions'
+        ])
+        && (!('personality' in m) || (m.personality in ['friendly_helpful', 'professional', 'sales_expert', 'casual_conversational', 'customer_support', 'custom']))
+        && (!('customPersonality' in m) || (m.customPersonality is string && m.customPersonality.size() <= 600))
+        && (!('replyLength' in m) || (m.replyLength in ['short', 'balanced', 'detailed']))
+        && (!('languagePreference' in m) || (m.languagePreference in ['auto_detect', 'bangla', 'english', 'banglish', 'custom']))
+        && (!('customLanguage' in m) || (m.customLanguage is string && m.customLanguage.size() <= 100))
+        && (!('emojiStyle' in m) || (m.emojiStyle in ['none', 'minimal', 'natural']))
+        && (!('greetingStyle' in m) || (m.greetingStyle is string && m.greetingStyle.size() <= 300))
+        && (!('customerAddressingStyle' in m) || (m.customerAddressingStyle in ['formal', 'friendly', 'casual', 'custom']))
+        && (!('customAddressingStyle' in m) || (m.customAddressingStyle is string && m.customAddressingStyle.size() <= 150))
+        && (!('specialInstructions' in m) || (m.specialInstructions is string && m.specialInstructions.size() <= 1200));
+    }
+
     function isValidMirrorBotWorkspace(data) {
       return data.keys().hasAll([
           'uid', 'activatedInVault', 'businessName', 'botName', 'workPoints',
@@ -288,6 +322,8 @@ service cloud.firestore {
           'autoReplyEnabled', 'facebookPageConnected', 'facebookPageId', 'facebookPageName',
           'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
           'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
+          'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
+          'businessIdentity', 'aiPersonality',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -306,6 +342,12 @@ service cloud.firestore {
         && (!('knowledgeText' in data) || (data.knowledgeText is string && data.knowledgeText.size() <= 8000))
         && (!('knowledgeItems' in data) || (data.knowledgeItems is list && data.knowledgeItems.size() <= 30 && (data.knowledgeItems.size() == 0 || data.knowledgeItems[0] is map)))
         && (!('autoLearnKnowledge' in data) || data.autoLearnKnowledge is bool)
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 300))
+        && (!('websiteKnowledgeText' in data) || (data.websiteKnowledgeText is string && data.websiteKnowledgeText.size() <= 10000))
+        && (!('websiteImportedAt' in data) || (data.websiteImportedAt is string && data.websiteImportedAt.size() <= 64))
+        && (!('websitePagesCrawled' in data) || (data.websitePagesCrawled is number && data.websitePagesCrawled >= 0 && data.websitePagesCrawled <= 20))
+        && (!('businessIdentity' in data) || isValidMirrorBotBusinessIdentity(data.businessIdentity))
+        && (!('aiPersonality' in data) || isValidMirrorBotAiPersonality(data.aiPersonality))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -595,6 +637,8 @@ service cloud.firestore {
               'facebookPageConnected', 'facebookPageId', 'facebookPageName',
               'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
               'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
+              'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
+              'businessIdentity', 'aiPersonality',
               'updatedAt'
             ])
           )

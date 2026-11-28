@@ -54,6 +54,14 @@ interface DiagnosticsPayload {
     subscribedApps: Array<{ id: string; name: string; subscribedFields: string[] }>;
     error: { code?: number; subcode?: number; message?: string; fbtraceId?: string } | null;
   };
+  appWebhookCheck?: {
+    status: string;
+    callbackUrl: string | null;
+    active: boolean;
+    fields: string[];
+    hasMessagesField: boolean;
+    error: { code?: number; message?: string } | null;
+  };
   geminiCheck: {
     status: string;
     model: string;
@@ -283,7 +291,7 @@ export const MirrorBotAdminDiagnostics: React.FC = () => {
 
           {data && (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[#F5F7F2]">Page Access Token</span>
@@ -292,6 +300,7 @@ export const MirrorBotAdminDiagnostics: React.FC = () => {
                   <div className="text-[11px] text-[#A1AAA2] space-y-1">
                     <p>Source: {data.pageTokenCheck.source}</p>
                     <p>Page ID: {data.pageTokenCheck.pageId || 'Not set'}</p>
+                    {data.pageTokenCheck.pageName && <p>Page: {data.pageTokenCheck.pageName}</p>}
                     <p>Type: {data.pageTokenCheck.tokenType || 'Unknown'}</p>
                     <p>pages_messaging: {data.pageTokenCheck.hasPagesMessaging ? 'Granted' : 'Missing/Unverified'}</p>
                     {data.pageTokenCheck.error?.message && (
@@ -318,6 +327,28 @@ export const MirrorBotAdminDiagnostics: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {data.appWebhookCheck && (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#F5F7F2]">App Webhook Callback</span>
+                      {renderStatusBadge(data.appWebhookCheck.status)}
+                    </div>
+                    <div className="text-[11px] text-[#A1AAA2] space-y-1">
+                      <p>Active: {data.appWebhookCheck.active ? 'Yes' : 'No'}</p>
+                      <p className="break-all">URL: {data.appWebhookCheck.callbackUrl || 'Not set'}</p>
+                      <p>
+                        Fields:{' '}
+                        {data.appWebhookCheck.fields.length > 0
+                          ? data.appWebhookCheck.fields.join(', ')
+                          : 'None'}
+                      </p>
+                      {data.appWebhookCheck.error?.message && (
+                        <p className="text-red-300 break-words">{data.appWebhookCheck.error.message}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">

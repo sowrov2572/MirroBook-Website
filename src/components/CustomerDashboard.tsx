@@ -65,6 +65,8 @@ interface CustomerDashboardProps {
     botName: string;
     workPoints: string[];
     autoReplyEnabled: boolean;
+    businessIdentity?: import('../types').MirrorBotBusinessIdentity;
+    aiPersonality?: import('../types').MirrorBotAiPersonality;
   }) => Promise<void>;
   onOpenMirrorBotChannels?: () => void;
   onNavigate: (path: string) => void;

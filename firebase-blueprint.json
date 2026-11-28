@@ -340,6 +340,42 @@
         "knowledgeText": { "type": "string", "maxLength": 8000 },
         "knowledgeItems": { "type": "array", "description": "Bounded structured business knowledge cards integrated into live Mirror Bot replies (max 30 items)" },
         "autoLearnKnowledge": { "type": "boolean" },
+        "websiteUrl": { "type": "string", "maxLength": 300 },
+        "websiteKnowledgeText": { "type": "string", "maxLength": 10000 },
+        "websiteImportedAt": { "type": "string", "maxLength": 64 },
+        "websitePagesCrawled": { "type": "number" },
+        "businessIdentity": {
+          "type": "object",
+          "description": "Tenant-isolated business and AI assistant identity configuration",
+          "properties": {
+            "businessName": { "type": "string", "maxLength": 100 },
+            "businessDescription": { "type": "string", "maxLength": 1000 },
+            "websiteUrl": { "type": "string", "maxLength": 300 },
+            "businessCategory": { "type": "string", "maxLength": 100 },
+            "contactInformation": { "type": "string", "maxLength": 300 },
+            "botName": { "type": "string", "maxLength": 50 },
+            "botDescription": { "type": "string", "maxLength": 400 }
+          }
+        },
+        "aiPersonality": {
+          "type": "object",
+          "description": "Tenant-isolated AI personality, reply length, language, emoji, greeting, addressing, and custom instruction settings",
+          "properties": {
+            "personality": {
+              "type": "string",
+              "enum": ["friendly_helpful", "professional", "sales_expert", "casual_conversational", "customer_support", "custom"]
+            },
+            "customPersonality": { "type": "string", "maxLength": 600 },
+            "replyLength": { "type": "string", "enum": ["short", "balanced", "detailed"] },
+            "languagePreference": { "type": "string", "enum": ["auto_detect", "bangla", "english", "banglish", "custom"] },
+            "customLanguage": { "type": "string", "maxLength": 100 },
+            "emojiStyle": { "type": "string", "enum": ["none", "minimal", "natural"] },
+            "greetingStyle": { "type": "string", "maxLength": 300 },
+            "customerAddressingStyle": { "type": "string", "enum": ["formal", "friendly", "casual", "custom"] },
+            "customAddressingStyle": { "type": "string", "maxLength": 150 },
+            "specialInstructions": { "type": "string", "maxLength": 1200 }
+          }
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

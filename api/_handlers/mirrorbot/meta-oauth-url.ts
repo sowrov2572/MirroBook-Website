@@ -1,6 +1,8 @@
 import {
   createOAuthState,
+  getGraphApiVersion,
   resolveMetaCallbackUrl,
+  sanitizeOAuthReturnPath,
   verifyCallerAuth,
   type MetaChannelType,
 } from '../../_lib/metaStore.js';
@@ -51,6 +53,7 @@ function normalizeChannel(raw?: string | null): MetaChannelType {
 
 export async function processMetaOAuthUrl(params: {
   channel?: string | null;
+  returnPath?: string | null;
   requestOrigin?: string;
   authorizationHeader?: string;
 }): Promise<MetaOAuthUrlResult> {
@@ -70,6 +73,7 @@ export async function processMetaOAuthUrl(params: {
   }
 
   const callbackUrl = resolveMetaCallbackUrl(params.requestOrigin);
+  const returnPath = sanitizeOAuthReturnPath(params.returnPath);
   const appId = (process.env.META_APP_ID || '').trim();
   const appSecret = (process.env.META_APP_SECRET || '').trim();
 
@@ -86,7 +90,7 @@ export async function processMetaOAuthUrl(params: {
     };
   }
 
-  const state = createOAuthState(caller.uid, channel, callbackUrl);
+  const state = createOAuthState(caller.uid, channel, callbackUrl, returnPath);
   const oauthParams = new URLSearchParams({
     client_id: appId,
     redirect_uri: callbackUrl,
@@ -96,7 +100,8 @@ export async function processMetaOAuthUrl(params: {
     auth_type: 'rerequest',
   });
 
-  const url = `https://www.facebook.com/v21.0/dialog/oauth?${oauthParams.toString()}`;
+  const graphVersion = getGraphApiVersion();
+  const url = `https://www.facebook.com/${graphVersion}/dialog/oauth?${oauthParams.toString()}`;
 
   return {
     status: 200,
@@ -121,11 +126,13 @@ export default async function handler(req: any, res: any) {
 
   const urlObj = new URL(req.url || '/', origin);
   const channel = urlObj.searchParams.get('channel');
+  const returnPath = urlObj.searchParams.get('returnPath');
   const authHeader =
     typeof req.headers?.authorization === 'string' ? req.headers.authorization : undefined;
 
   const result = await processMetaOAuthUrl({
     channel,
+    returnPath,
     requestOrigin: origin,
     authorizationHeader: authHeader,
   });

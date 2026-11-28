@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,12 +6,15 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Database,
   Edit3,
   ExternalLink,
   Facebook,
+  Globe,
   Image as ImageIcon,
   Loader2,
   Lock,
@@ -35,6 +38,8 @@ import {
 } from 'lucide-react';
 import {
   AppUser,
+  MirrorBotAiPersonality,
+  MirrorBotBusinessIdentity,
   MirrorBotKnowledgeCategory,
   MirrorBotKnowledgeItem,
   MirrorBotKnowledgeSource,
@@ -42,9 +47,15 @@ import {
   isVerifiedAdminUser,
 } from '../types';
 import { MirrorBotAdminDiagnostics } from './MirrorBotAdminDiagnostics';
+import { MirrorBotPersonalityPanel } from './MirrorBotPersonalityPanel';
+import { MirrorBotAiPreview } from './MirrorBotAiPreview';
 import {
+  DEFAULT_VAULT_AI_PERSONALITY,
   auth,
   activateMirrorBotInVault,
+  sanitizeVaultAiPersonality,
+  sanitizeVaultBusinessIdentity,
+  saveMirrorBotAiPersonalityToVault,
   saveMirrorBotKnowledgeToVault,
   saveMirrorBotWorkspaceToVault,
   syncMirrorBotChannelStatusToVault,
@@ -65,6 +76,8 @@ export interface MirrorBotPageProps {
     botName: string;
     workPoints: string[];
     autoReplyEnabled: boolean;
+    businessIdentity?: MirrorBotBusinessIdentity;
+    aiPersonality?: MirrorBotAiPersonality;
   }) => Promise<void>;
 }
 
@@ -81,6 +94,12 @@ interface SafeBackendWorkspace {
   knowledgeText?: string;
   knowledgeItems?: MirrorBotKnowledgeItem[];
   autoLearnKnowledge?: boolean;
+  websiteUrl?: string;
+  websiteKnowledgeText?: string;
+  websiteImportedAt?: string;
+  websitePagesCrawled?: number;
+  businessIdentity?: MirrorBotBusinessIdentity;
+  aiPersonality?: MirrorBotAiPersonality;
   updatedAt: string;
   facebookPage: {
     connected: boolean;
@@ -224,6 +243,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const { isBn: isBangla, t } = useLanguage();
   const [backendWorkspace, setBackendWorkspace] = useState<SafeBackendWorkspace | null>(null);
   const [metaOAuthConfigured, setMetaOAuthConfigured] = useState<boolean | null>(null);
+  const [envWhatsAppConfigured, setEnvWhatsAppConfigured] = useState(false);
+  const [envWhatsAppPhoneId, setEnvWhatsAppPhoneId] = useState('');
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [connectingChannel, setConnectingChannel] = useState<MetaChannel | null>(null);
   const [togglingAutoReply, setTogglingAutoReply] = useState(false);
@@ -231,14 +252,39 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedUrlKey, setCopiedUrlKey] = useState<string | null>(null);
 
-  // Inline Business Info editor state (never navigates away from Mirror Bot overview)
+  // Direct WhatsApp Cloud API connect (Phone Number ID + Access Token) state
+  const [showDirectWaForm, setShowDirectWaForm] = useState(false);
+  const [directWaPhoneId, setDirectWaPhoneId] = useState('');
+  const [directWaToken, setDirectWaToken] = useState('');
+  const [directWaWabaId, setDirectWaWabaId] = useState('');
+  const [savingDirectWa, setSavingDirectWa] = useState(false);
+  const [syncingEnvWa, setSyncingEnvWa] = useState(false);
+  const lastHandledOAuthSigRef = useRef<string>('');
+
+  // Inline Business Identity editor state (never navigates away from Mirror Bot overview)
   const [isEditingBusiness, setIsEditingBusiness] = useState(false);
   const [editBusinessName, setEditBusinessName] = useState('');
-  const [editBotName, setEditBotName] = useState('Mirror Bot');
+  const [editBusinessDescription, setEditBusinessDescription] = useState('');
+  const [editWebsiteUrl, setEditWebsiteUrl] = useState('');
+  const [editBusinessCategory, setEditBusinessCategory] = useState('');
+  const [editContactInformation, setEditContactInformation] = useState('');
+  const [editBotName, setEditBotName] = useState('AI Assistant');
+  const [editBotDescription, setEditBotDescription] = useState('');
   const [editWorkPoints, setEditWorkPoints] = useState<string[]>(['']);
   const [savingBusiness, setSavingBusiness] = useState(false);
   const [suggestingNames, setSuggestingNames] = useState(false);
   const [suggestedNames, setSuggestedNames] = useState<string[]>([]);
+
+  // AI Personality & Communication Style state
+  const [aiPersonality, setAiPersonality] = useState<MirrorBotAiPersonality>({
+    ...DEFAULT_VAULT_AI_PERSONALITY,
+  });
+  const [personalityDirty, setPersonalityDirty] = useState(false);
+  const [savingPersonality, setSavingPersonality] = useState(false);
+  const [personalityNotice, setPersonalityNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Business Data & AI Knowledge Integration state
   const [knowledgeText, setKnowledgeText] = useState('');
@@ -254,6 +300,30 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [newCardCategory, setNewCardCategory] = useState<MirrorBotKnowledgeCategory>('product');
   const [newCardContent, setNewCardContent] = useState('');
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
+
+  // Website Knowledge Import state (strictly isolated per workspace)
+  const [websiteUrlInput, setWebsiteUrlInput] = useState('');
+  const [importedWebsiteUrl, setImportedWebsiteUrl] = useState('');
+  const [websiteKnowledgeText, setWebsiteKnowledgeText] = useState('');
+  const [websiteKnowledgeDirty, setWebsiteKnowledgeDirty] = useState(false);
+  const [savingWebsiteKnowledge, setSavingWebsiteKnowledge] = useState(false);
+  const [websiteImportedAt, setWebsiteImportedAt] = useState('');
+  const [websitePagesCrawled, setWebsitePagesCrawled] = useState(0);
+  const [importingWebsite, setImportingWebsite] = useState(false);
+  const [clearingWebsite, setClearingWebsite] = useState(false);
+  const [websiteImportStatus, setWebsiteImportStatus] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [extractedWebsiteIdentity, setExtractedWebsiteIdentity] = useState<{
+    businessName: string;
+    businessDescription: string;
+    businessCategory: string;
+    contactInformation: string;
+    websiteUrl: string;
+  } | null>(null);
+  const [applyingWebsiteIdentity, setApplyingWebsiteIdentity] = useState(false);
+  const [showWebsitePreview, setShowWebsitePreview] = useState(false);
 
   // Auto-Reply Activity & Recent Replies state
   const [replyLogs, setReplyLogs] = useState<ReplyLogEntry[]>([]);
@@ -386,8 +456,21 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         if (typeof data.metaOAuthConfigured === 'boolean') {
           setMetaOAuthConfigured(data.metaOAuthConfigured);
         }
+        setEnvWhatsAppConfigured(Boolean(data.envWhatsAppConfigured));
+        setEnvWhatsAppPhoneId(typeof data.envWhatsAppPhoneId === 'string' ? data.envWhatsAppPhoneId : '');
         if (data.workspace) {
-          mergeBackendWorkspace(data.workspace, 'status');
+          const ws = data.workspace as SafeBackendWorkspace;
+          mergeBackendWorkspace(ws, 'status');
+          if (ws.aiPersonality && !personalityDirty && !vaultWorkspace?.aiPersonality) {
+            setAiPersonality(sanitizeVaultAiPersonality(ws.aiPersonality));
+          }
+          // Keep Firestore Vault in sync if server has a newly persisted Facebook or WhatsApp connection
+          if (ws.whatsapp.connected && !vaultWorkspace?.whatsappConnected) {
+            persistSafeChannelMeta(ws, 'whatsapp').catch(() => {});
+          }
+          if (ws.facebookPage.connected && !vaultWorkspace?.facebookPageConnected) {
+            persistSafeChannelMeta(ws, 'facebook').catch(() => {});
+          }
         }
       }
     } catch {
@@ -416,6 +499,19 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         }
         if (typeof data.autoLearnKnowledge === 'boolean') {
           setAutoLearnKnowledge(data.autoLearnKnowledge);
+        }
+        if (typeof data.websiteUrl === 'string' && data.websiteUrl) {
+          setImportedWebsiteUrl(data.websiteUrl);
+          setWebsiteUrlInput((prev) => (prev ? prev : data.websiteUrl));
+        }
+        if (typeof data.websiteKnowledgeText === 'string' && data.websiteKnowledgeText) {
+          setWebsiteKnowledgeText((prev) => (prev ? prev : data.websiteKnowledgeText));
+        }
+        if (typeof data.websiteImportedAt === 'string' && data.websiteImportedAt) {
+          setWebsiteImportedAt((prev) => (prev ? prev : data.websiteImportedAt));
+        }
+        if (typeof data.websitePagesCrawled === 'number' && data.websitePagesCrawled > 0) {
+          setWebsitePagesCrawled((prev) => (prev > 0 ? prev : data.websitePagesCrawled));
         }
       }
     } catch {
@@ -450,17 +546,30 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Hydrate Knowledge & Inline Business Editor from Firestore Vault
+  // Hydrate Identity, AI Personality, Knowledge & Inline Business Editor from Firestore Vault
   useEffect(() => {
     if (!vaultWorkspace) return;
     if (!isEditingBusiness) {
-      setEditBusinessName(vaultWorkspace.businessName || '');
-      setEditBotName(vaultWorkspace.botName || 'Mirror Bot');
+      const idn = sanitizeVaultBusinessIdentity(vaultWorkspace.businessIdentity, {
+        businessName: vaultWorkspace.businessName,
+        botName: vaultWorkspace.botName,
+        websiteUrl: vaultWorkspace.websiteUrl,
+      });
+      setEditBusinessName(idn.businessName || vaultWorkspace.businessName || '');
+      setEditBusinessDescription(idn.businessDescription || '');
+      setEditWebsiteUrl(idn.websiteUrl || vaultWorkspace.websiteUrl || '');
+      setEditBusinessCategory(idn.businessCategory || '');
+      setEditContactInformation(idn.contactInformation || '');
+      setEditBotName(idn.botName || vaultWorkspace.botName || 'AI Assistant');
+      setEditBotDescription(idn.botDescription || '');
       setEditWorkPoints(
         vaultWorkspace.workPoints && vaultWorkspace.workPoints.length > 0
           ? vaultWorkspace.workPoints
           : ['']
       );
+    }
+    if (!personalityDirty && vaultWorkspace.aiPersonality) {
+      setAiPersonality(sanitizeVaultAiPersonality(vaultWorkspace.aiPersonality));
     }
     if (!knowledgeDirty) {
       setKnowledgeText(vaultWorkspace.knowledgeText || '');
@@ -471,13 +580,34 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     if (typeof vaultWorkspace.autoLearnKnowledge === 'boolean') {
       setAutoLearnKnowledge(vaultWorkspace.autoLearnKnowledge);
     }
+    if (typeof vaultWorkspace.websiteUrl === 'string') {
+      setImportedWebsiteUrl(vaultWorkspace.websiteUrl);
+      if (vaultWorkspace.websiteUrl) {
+        setWebsiteUrlInput((prev) => (prev ? prev : vaultWorkspace.websiteUrl || ''));
+      }
+    }
+    if (typeof vaultWorkspace.websiteKnowledgeText === 'string' && !websiteKnowledgeDirty) {
+      setWebsiteKnowledgeText(vaultWorkspace.websiteKnowledgeText);
+    }
+    if (typeof vaultWorkspace.websiteImportedAt === 'string') {
+      setWebsiteImportedAt(vaultWorkspace.websiteImportedAt);
+    }
+    if (typeof vaultWorkspace.websitePagesCrawled === 'number') {
+      setWebsitePagesCrawled(vaultWorkspace.websitePagesCrawled);
+    }
   }, [
     vaultWorkspace?.businessName,
     vaultWorkspace?.botName,
     vaultWorkspace?.knowledgeText,
     vaultWorkspace?.autoLearnKnowledge,
+    vaultWorkspace?.websiteUrl,
+    vaultWorkspace?.websiteKnowledgeText,
+    vaultWorkspace?.websiteImportedAt,
+    vaultWorkspace?.websitePagesCrawled,
     JSON.stringify(vaultWorkspace?.workPoints || []),
     JSON.stringify(vaultWorkspace?.knowledgeItems || []),
+    JSON.stringify(vaultWorkspace?.businessIdentity || {}),
+    JSON.stringify(vaultWorkspace?.aiPersonality || {}),
   ]);
 
   // Ensure signed-in user has Mirror Bot activated in Vault & load channel status + knowledge + reply activity
@@ -502,7 +632,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     return () => window.clearInterval(pollId);
   }, [user?.uid]);
 
-  // Keep backend live-webhook workspace synced with latest Vault business info + integrated data
+  // Keep backend live-webhook workspace synced with latest Vault business identity, personality & integrated data
   useEffect(() => {
     if (!user || !auth.currentUser || !vaultWorkspace) return;
     let cancelled = false;
@@ -522,6 +652,16 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
             knowledgeText: vaultWorkspace.knowledgeText || '',
             knowledgeItems: vaultWorkspace.knowledgeItems || [],
             autoLearnKnowledge: vaultWorkspace.autoLearnKnowledge !== false,
+            websiteUrl: vaultWorkspace.websiteUrl || '',
+            websiteKnowledgeText: vaultWorkspace.websiteKnowledgeText || '',
+            websiteImportedAt: vaultWorkspace.websiteImportedAt || '',
+            websitePagesCrawled: vaultWorkspace.websitePagesCrawled || 0,
+            ...(vaultWorkspace.businessIdentity
+              ? { businessIdentity: vaultWorkspace.businessIdentity }
+              : {}),
+            ...(vaultWorkspace.aiPersonality
+              ? { aiPersonality: vaultWorkspace.aiPersonality }
+              : {}),
           }),
         });
       } catch {
@@ -538,13 +678,135 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     vaultWorkspace?.autoReplyEnabled,
     vaultWorkspace?.knowledgeText,
     vaultWorkspace?.autoLearnKnowledge,
+    vaultWorkspace?.websiteUrl,
+    vaultWorkspace?.websiteKnowledgeText,
+    vaultWorkspace?.websiteImportedAt,
+    vaultWorkspace?.websitePagesCrawled,
     JSON.stringify(vaultWorkspace?.workPoints || []),
     JSON.stringify(vaultWorkspace?.knowledgeItems || []),
+    JSON.stringify(vaultWorkspace?.businessIdentity || {}),
+    JSON.stringify(vaultWorkspace?.aiPersonality || {}),
   ]);
 
-  // Listen for Meta OAuth popup callback
+  // Unified resilient OAuth callback payload handler (postMessage + BroadcastChannel + localStorage + URL fallback)
+  const processOAuthPayload = async (payload: any) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (
+      payload.type !== 'MIRRORBOT_META_OAUTH_ERROR' &&
+      payload.type !== 'MIRRORBOT_META_OAUTH_SUCCESS'
+    ) {
+      return;
+    }
+
+    const dedupSig = `${payload.type}:${payload.channel || ''}:${payload.sessionId || ''}:${payload.autoConnected ? '1' : '0'}:${payload.error || ''}`;
+    if (lastHandledOAuthSigRef.current === dedupSig) return;
+    lastHandledOAuthSigRef.current = dedupSig;
+    window.setTimeout(() => {
+      if (lastHandledOAuthSigRef.current === dedupSig) {
+        lastHandledOAuthSigRef.current = '';
+      }
+    }, 8000);
+
+    if (payload.type === 'MIRRORBOT_META_OAUTH_ERROR') {
+      setConnectingChannel(null);
+      if (payload.channel === 'whatsapp' && payload.code === 'NO_WA_NUMBERS') {
+        setShowDirectWaForm(true);
+      }
+      setNotice({
+        type: 'error',
+        text: String(
+          payload.error ||
+            t(
+              'Could not complete login. Please try again.',
+              'লগইন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+            )
+        ),
+      });
+      return;
+    }
+
+    if (payload.type === 'MIRRORBOT_META_OAUTH_SUCCESS') {
+      setConnectingChannel(null);
+      const channel = (payload.channel as MetaChannel) || 'facebook';
+      const pages = Array.isArray(payload.pages) ? payload.pages : [];
+      const whatsappNumbers = Array.isArray(payload.whatsappNumbers)
+        ? payload.whatsappNumbers
+        : [];
+
+      if (payload.autoConnected) {
+        setPendingSelection(null);
+        if (channel === 'whatsapp') setShowDirectWaForm(false);
+        if (payload.workspace) {
+          mergeBackendWorkspace(payload.workspace, channel);
+          await persistSafeChannelMeta(payload.workspace, channel);
+        } else {
+          await fetchBackendStatus();
+        }
+        setNotice({
+          type: 'success',
+          text:
+            channel === 'whatsapp'
+              ? t(
+                  'WhatsApp Business connected permanently! Your Facebook Page & Messenger remain untouched.',
+                  'হোয়াটসঅ্যাপ বিজনেস স্থায়ীভাবে কানেক্ট হয়েছে! আপনার ফেসবুক পেজ ও মেসেঞ্জার অক্ষুণ্ণ রয়েছে।'
+                )
+              : t(
+                  'Connected! Mirror Bot is now automatically replying using your integrated business data.',
+                  'কানেক্ট সফল হয়েছে! মিরর বট এখন আপনার ইন্টিগ্রেটেড ব্যবসার ডাটা থেকে অটোমেটিক রিপ্লাই দিচ্ছে।'
+                ),
+        });
+        return;
+      }
+
+      if ((channel === 'facebook' || channel === 'messenger') && pages.length === 0) {
+        setNotice({
+          type: 'error',
+          text: t(
+            'No managed Facebook Pages were found on this account.',
+            'এই ফেসবুক অ্যাকাউন্টে কোনো ম্যানেজড পেজ পাওয়া যায়নি।'
+          ),
+        });
+        return;
+      }
+
+      if (channel === 'whatsapp' && whatsappNumbers.length === 0) {
+        setShowDirectWaForm(true);
+        setNotice({
+          type: 'error',
+          text: t(
+            'No WhatsApp Business numbers were returned by Meta OAuth. You can connect directly below using your Phone Number ID & Access Token.',
+            'মেটা OAuth থেকে কোনো হোয়াটসঅ্যাপ বিজনেস নম্বর পাওয়া যায়নি। নিচে আপনার Phone Number ID ও Access Token দিয়ে সরাসরি কানেক্ট করতে পারবেন।'
+          ),
+        });
+        return;
+      }
+
+      setPendingSelection({
+        sessionId: String(payload.sessionId || ''),
+        channel,
+        pages,
+        whatsappNumbers,
+      });
+    }
+  };
+
+  // Listen for Meta OAuth popup callback across postMessage, BroadcastChannel, localStorage, and URL query fallback
   useEffect(() => {
-    const handleMessage = async (event: MessageEvent) => {
+    const consumeStoredOAuthResult = () => {
+      try {
+        const raw = window.localStorage.getItem('mirrorbot_meta_oauth_result');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        window.localStorage.removeItem('mirrorbot_meta_oauth_result');
+        if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < 60_000 && parsed.data) {
+          void processOAuthPayload(parsed.data);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
       const origin = event.origin || '';
       const isTrusted =
         origin === window.location.origin ||
@@ -552,84 +814,112 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         origin.includes('localhost') ||
         origin.includes('mirrorbook.site');
       if (!isTrusted) return;
+      void processOAuthPayload(event.data);
+    };
 
-      const payload = event.data;
-      if (!payload || typeof payload !== 'object') return;
-
-      if (payload.type === 'MIRRORBOT_META_OAUTH_ERROR') {
-        setConnectingChannel(null);
-        setNotice({
-          type: 'error',
-          text: String(
-            payload.error ||
-              t(
-                'Could not complete login. Please try again.',
-                'লগইন সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
-              )
-          ),
-        });
-        return;
-      }
-
-      if (payload.type === 'MIRRORBOT_META_OAUTH_SUCCESS') {
-        setConnectingChannel(null);
-        const channel = payload.channel as MetaChannel;
-        const pages = Array.isArray(payload.pages) ? payload.pages : [];
-        const whatsappNumbers = Array.isArray(payload.whatsappNumbers)
-          ? payload.whatsappNumbers
-          : [];
-
-        if (payload.autoConnected) {
-          setPendingSelection(null);
-          if (payload.workspace) {
-            mergeBackendWorkspace(payload.workspace, channel);
-            await persistSafeChannelMeta(payload.workspace, channel);
-          } else {
-            fetchBackendStatus();
-          }
-          setNotice({
-            type: 'success',
-            text: t(
-              'Connected! Mirror Bot is now automatically replying using your integrated business data.',
-              'কানেক্ট সফল হয়েছে! মিরর বট এখন আপনার ইন্টিগ্রেটেড ব্যবসার ডাটা থেকে অটোমেটিক রিপ্লাই দিচ্ছে।'
-            ),
-          });
-          return;
-        }
-
-        if ((channel === 'facebook' || channel === 'messenger') && pages.length === 0) {
-          setNotice({
-            type: 'error',
-            text: t(
-              'No managed Facebook Pages were found on this account.',
-              'এই ফেসবুক অ্যাকাউন্টে কোনো ম্যানেজড পেজ পাওয়া যায়নি।'
-            ),
-          });
-          return;
-        }
-
-        if (channel === 'whatsapp' && whatsappNumbers.length === 0) {
-          setNotice({
-            type: 'error',
-            text: t(
-              'No WhatsApp Business numbers were found on this Meta account.',
-              'এই মেটা অ্যাকাউন্টে কোনো হোয়াটসঅ্যাপ বিজনেস নম্বর পাওয়া যায়নি।'
-            ),
-          });
-          return;
-        }
-
-        setPendingSelection({
-          sessionId: String(payload.sessionId || ''),
-          channel,
-          pages,
-          whatsappNumbers,
-        });
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'mirrorbot_meta_oauth_result' && event.newValue) {
+        consumeStoredOAuthResult();
       }
     };
 
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('mirrorbot_meta_oauth');
+        bc.onmessage = (event) => {
+          const data = event.data;
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'MIRRORBOT_META_OAUTH_PING') {
+            try {
+              bc?.postMessage({ type: 'MIRRORBOT_META_OAUTH_PONG' });
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          void processOAuthPayload(data);
+        };
+      }
+    } catch {
+      bc = null;
+    }
+
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+    window.addEventListener('storage', handleStorage);
+
+    // Check for any pending handoff stored while tab was returning from Meta OAuth
+    consumeStoredOAuthResult();
+
+    // Check URL query fallback params (when user completes Meta OAuth in the same tab)
+    if (user && auth.currentUser && typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      const oauthStatus = urlParams.get('meta_oauth_status');
+      const oauthChannel = (urlParams.get('meta_oauth_channel') as MetaChannel) || 'whatsapp';
+      const oauthSession = (urlParams.get('meta_oauth_session') || '').trim();
+      const oauthError = (urlParams.get('meta_oauth_error') || '').trim();
+
+      if (oauthStatus) {
+        // Immediately clean URL query parameters so page refreshes never replay them
+        const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+
+        if (oauthStatus === 'error') {
+          void processOAuthPayload({
+            type: 'MIRRORBOT_META_OAUTH_ERROR',
+            channel: oauthChannel,
+            error: oauthError,
+          });
+        } else if (oauthStatus === 'connected') {
+          void (async () => {
+            await fetchBackendStatus();
+            await processOAuthPayload({
+              type: 'MIRRORBOT_META_OAUTH_SUCCESS',
+              channel: oauthChannel,
+              autoConnected: true,
+            });
+          })();
+        } else if (oauthStatus === 'select' && oauthSession) {
+          void (async () => {
+            try {
+              const headers = await getBearerHeaders();
+              const res = await fetch('/api/mirrorbot/meta-connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify({ action: 'get_session', sessionId: oauthSession }),
+              });
+              const data = await res.json().catch(() => null);
+              if (res.ok && data?.success) {
+                await processOAuthPayload({
+                  type: 'MIRRORBOT_META_OAUTH_SUCCESS',
+                  channel: data.channel || oauthChannel,
+                  sessionId: data.sessionId,
+                  autoConnected: false,
+                  pages: data.pages || [],
+                  whatsappNumbers: data.whatsappNumbers || [],
+                });
+              } else {
+                await fetchBackendStatus();
+              }
+            } catch {
+              await fetchBackendStatus();
+            }
+          })();
+        }
+      }
+    }
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('storage', handleStorage);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // Ignore
+        }
+      }
+    };
   }, [user?.uid]);
 
   const handleConnectChannel = async (channel: MetaChannel) => {
@@ -642,8 +932,12 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     setNotice(null);
     try {
       const headers = await getBearerHeaders();
+      const returnPath =
+        typeof window !== 'undefined' && window.location.pathname.startsWith('/account')
+          ? '/account'
+          : '/mirrorbot';
       const res = await fetch(
-        `/api/mirrorbot/meta-oauth-url?channel=${encodeURIComponent(channel)}`,
+        `/api/mirrorbot/meta-oauth-url?channel=${encodeURIComponent(channel)}&returnPath=${encodeURIComponent(returnPath)}`,
         { headers, cache: 'no-store' }
       );
       const data = await res.json().catch(() => null);
@@ -684,6 +978,22 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         if (popup.closed) {
           window.clearInterval(pollTimer);
           setConnectingChannel((curr) => (curr === channel ? null : curr));
+          // Always re-check localStorage handoff & Firestore server status after popup closes
+          window.setTimeout(() => {
+            try {
+              const raw = window.localStorage.getItem('mirrorbot_meta_oauth_result');
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                window.localStorage.removeItem('mirrorbot_meta_oauth_result');
+                if (parsed?.data) {
+                  void processOAuthPayload(parsed.data);
+                }
+              }
+            } catch {
+              // Ignore
+            }
+            void fetchBackendStatus();
+          }, 300);
         }
       }, 600);
     } catch (err: any) {
@@ -692,6 +1002,133 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         type: 'error',
         text: err?.message || t('Unable to start login right now.', 'এই মুহূর্তে লগইন শুরু করা যায়নি।'),
       });
+    }
+  };
+
+  const handleConnectWhatsAppDirect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !auth.currentUser || savingDirectWa) return;
+
+    const cleanPhoneId = directWaPhoneId.trim();
+    const cleanToken = directWaToken.trim();
+    const cleanWabaId = directWaWabaId.trim();
+
+    if (!/^\d{5,32}$/.test(cleanPhoneId)) {
+      setNotice({
+        type: 'error',
+        text: t(
+          'Please enter a valid numeric WhatsApp Phone Number ID.',
+          'অনুগ্রহ করে সঠিক সংখ্যার WhatsApp Phone Number ID দিন।'
+        ),
+      });
+      return;
+    }
+
+    if (cleanToken.length < 20) {
+      setNotice({
+        type: 'error',
+        text: t(
+          'Please paste your valid WhatsApp Cloud API Access Token.',
+          'অনুগ্রহ করে আপনার সঠিক WhatsApp Cloud API Access Token পেস্ট করুন।'
+        ),
+      });
+      return;
+    }
+
+    setSavingDirectWa(true);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/meta-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          action: 'connect_whatsapp_manual',
+          phoneNumberId: cleanPhoneId,
+          accessToken: cleanToken,
+          wabaId: cleanWabaId || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(
+          data?.error ||
+            t(
+              'Could not verify & connect WhatsApp credentials.',
+              'হোয়াটসঅ্যাপ Phone Number ID ও Access Token ভেরিফাই করা যায়নি।'
+            )
+        );
+      }
+
+      if (data.workspace) {
+        mergeBackendWorkspace(data.workspace, 'whatsapp');
+        await persistSafeChannelMeta(data.workspace, 'whatsapp');
+      }
+      setDirectWaToken('');
+      setDirectWaPhoneId('');
+      setDirectWaWabaId('');
+      setShowDirectWaForm(false);
+      setNotice({
+        type: 'success',
+        text: t(
+          'WhatsApp Business connected & encrypted permanently in Firestore! Your Facebook Page & Messenger remain untouched.',
+          'হোয়াটসঅ্যাপ বিজনেস এনক্রিপ্ট করে স্থায়ীভাবে কানেক্ট হয়েছে! আপনার ফেসবুক পেজ ও মেসেঞ্জার অক্ষুণ্ণ রয়েছে।'
+        ),
+      });
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text:
+          err?.message ||
+          t('Failed to connect WhatsApp.', 'হোয়াটসঅ্যাপ কানেক্ট ব্যর্থ হয়েছে।'),
+      });
+    } finally {
+      setSavingDirectWa(false);
+    }
+  };
+
+  const handleConnectWhatsAppEnv = async () => {
+    if (!user || !auth.currentUser || syncingEnvWa) return;
+    setSyncingEnvWa(true);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/meta-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ action: 'connect_whatsapp_env' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(
+          data?.error ||
+            t(
+              'Could not connect WhatsApp from server environment variables.',
+              'সার্ভার এনভায়রনমেন্ট ভেরিয়েবল থেকে হোয়াটসঅ্যাপ কানেক্ট করা যায়নি।'
+            )
+        );
+      }
+      if (data.workspace) {
+        mergeBackendWorkspace(data.workspace, 'whatsapp');
+        await persistSafeChannelMeta(data.workspace, 'whatsapp');
+      }
+      setShowDirectWaForm(false);
+      setNotice({
+        type: 'success',
+        text: t(
+          'WhatsApp Business synced from server environment and connected permanently!',
+          'সার্ভার এনভায়রনমেন্ট থেকে হোয়াটসঅ্যাপ বিজনেস স্থায়ীভাবে কানেক্ট হয়েছে!'
+        ),
+      });
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text:
+          err?.message ||
+          t('Failed to sync WhatsApp from env.', 'এনভায়রনমেন্ট থেকে হোয়াটসঅ্যাপ কানেক্ট ব্যর্থ হয়েছে।'),
+      });
+    } finally {
+      setSyncingEnvWa(false);
     }
   };
 
@@ -874,12 +1311,23 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  // Inline Business Info editor handlers
+  // Inline Business Identity editor handlers
   const handleStartEditBusiness = () => {
-    setEditBusinessName(
-      vaultWorkspace?.businessName || backendWorkspace?.businessName || ''
+    const idn = sanitizeVaultBusinessIdentity(
+      vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
+      {
+        businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || '',
+        botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
+        websiteUrl: vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
+      }
     );
-    setEditBotName(vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot');
+    setEditBusinessName(idn.businessName || '');
+    setEditBusinessDescription(idn.businessDescription || '');
+    setEditWebsiteUrl(idn.websiteUrl || '');
+    setEditBusinessCategory(idn.businessCategory || '');
+    setEditContactInformation(idn.contactInformation || '');
+    setEditBotName(idn.botName || 'AI Assistant');
+    setEditBotDescription(idn.botDescription || '');
     const existingPts =
       vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
         ? vaultWorkspace.workPoints
@@ -915,13 +1363,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           .filter(Boolean)
           .slice(0, 4);
         setSuggestedNames(
-          names.length > 0 ? names : ['Mirror AI', 'Smart Desk', 'Quick Reply', 'Brand Helper']
+          names.length > 0 ? names : ['Mira', 'Alex', 'Smart Desk', 'Support Assistant']
         );
       } else {
-        setSuggestedNames(['Mirror AI', 'Smart Desk', 'Quick Reply', 'Brand Helper']);
+        setSuggestedNames(['Mira', 'Alex', 'Smart Desk', 'Support Assistant']);
       }
     } catch {
-      setSuggestedNames(['Mirror AI', 'Smart Desk', 'Quick Reply', 'Brand Helper']);
+      setSuggestedNames(['Mira', 'Alex', 'Smart Desk', 'Support Assistant']);
     } finally {
       setSuggestingNames(false);
     }
@@ -938,52 +1386,76 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       });
       return;
     }
-    const cleanedBot = editBotName.trim() || 'Mirror Bot';
+    const cleanedBot = editBotName.trim() || 'AI Assistant';
     const cleanedPoints = editWorkPoints.map((p) => p.trim()).filter(Boolean).slice(0, 8);
     const currentAutoReply =
       vaultWorkspace?.autoReplyEnabled ?? backendWorkspace?.autoReplyEnabled ?? true;
+
+    const nextIdentity = sanitizeVaultBusinessIdentity({
+      businessName: cleanedBusiness,
+      businessDescription: editBusinessDescription,
+      websiteUrl: editWebsiteUrl,
+      businessCategory: editBusinessCategory,
+      contactInformation: editContactInformation,
+      botName: cleanedBot,
+      botDescription: editBotDescription,
+    });
 
     setSavingBusiness(true);
     setNotice(null);
     try {
       if (onSaveBusinessInfo) {
         await onSaveBusinessInfo({
-          businessName: cleanedBusiness,
-          botName: cleanedBot,
+          businessName: nextIdentity.businessName,
+          botName: nextIdentity.botName,
           workPoints: cleanedPoints,
           autoReplyEnabled: currentAutoReply,
+          businessIdentity: nextIdentity,
+          aiPersonality,
         });
       } else {
         await saveMirrorBotWorkspaceToVault(user.uid, {
-          businessName: cleanedBusiness,
-          botName: cleanedBot,
+          businessName: nextIdentity.businessName,
+          botName: nextIdentity.botName,
           workPoints: cleanedPoints,
           autoReplyEnabled: currentAutoReply,
+          businessIdentity: nextIdentity,
+          aiPersonality,
         });
         const headers = await getBearerHeaders();
         if (headers.Authorization) {
-          await fetch('/api/mirrorbot/meta-connect', {
+          const res = await fetch('/api/mirrorbot/meta-connect', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify({
               action: 'save_profile',
-              businessName: cleanedBusiness,
-              botName: cleanedBot,
+              businessName: nextIdentity.businessName,
+              botName: nextIdentity.botName,
+              websiteUrl: nextIdentity.websiteUrl,
               workPoints: cleanedPoints,
               autoReplyEnabled: currentAutoReply,
               knowledgeText,
               knowledgeItems,
               autoLearnKnowledge,
+              businessIdentity: nextIdentity,
+              aiPersonality,
             }),
           });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.workspace) {
+            mergeBackendWorkspace(data.workspace, 'status');
+          }
         }
+      }
+      if (nextIdentity.websiteUrl && !websiteUrlInput) {
+        setWebsiteUrlInput(nextIdentity.websiteUrl);
       }
       setIsEditingBusiness(false);
       setNotice({
         type: 'success',
         text: t(
-          'Business info saved and synced live to all connected channels!',
-          'ব্যবসার তথ্য সংরক্ষণ হয়েছে এবং সব লাইভ চ্যানেলে সিঙ্ক হয়ে গেছে!'
+          'Business Identity saved and synced live to all connected channels!',
+          'বিজনেস আইডেন্টিটি সংরক্ষণ হয়েছে এবং সব লাইভ চ্যানেলে সিঙ্ক হয়ে গেছে!'
         ),
       });
     } catch (err: any) {
@@ -991,10 +1463,56 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         type: 'error',
         text:
           err?.message ||
-          t('Unable to save business info right now.', 'ব্যবসার তথ্য সংরক্ষণ করা যায়নি।'),
+          t('Unable to save business identity right now.', 'বিজনেস আইডেন্টিটি সংরক্ষণ করা যায়নি।'),
       });
     } finally {
       setSavingBusiness(false);
+    }
+  };
+
+  const handleSaveAiPersonality = async () => {
+    if (!user || !auth.currentUser || savingPersonality) return;
+    const sanitized = sanitizeVaultAiPersonality(aiPersonality);
+    setSavingPersonality(true);
+    setPersonalityNotice(null);
+    try {
+      await saveMirrorBotAiPersonalityToVault(user.uid, sanitized);
+      const headers = await getBearerHeaders();
+      if (headers.Authorization) {
+        const res = await fetch('/api/mirrorbot/meta-connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            action: 'save_personality',
+            aiPersonality: sanitized,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.workspace) {
+          mergeBackendWorkspace(data.workspace, 'status');
+        }
+      }
+      setAiPersonality(sanitized);
+      setPersonalityDirty(false);
+      setPersonalityNotice({
+        type: 'success',
+        text: t(
+          'AI Personality & Communication Style saved! Applied live across Messenger, Facebook comments, WhatsApp, and Preview.',
+          'এআই পার্সোনালিটি ও কমিউনিকেশন স্টাইল সেভ হয়েছে! মেসেঞ্জার, ফেসবুক কমেন্ট, হোয়াটসঅ্যাপ ও প্রিভিউতে সাথে সাথেই চালু হয়ে গেছে।'
+        ),
+      });
+    } catch (err: any) {
+      setPersonalityNotice({
+        type: 'error',
+        text:
+          err?.message ||
+          t(
+            'Could not save AI Personality settings right now.',
+            'এই মুহূর্তে এআই পার্সোনালিটি সেভ করা যায়নি।'
+          ),
+      });
+    } finally {
+      setSavingPersonality(false);
     }
   };
 
@@ -1201,7 +1719,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         autoLearnKnowledge,
       });
 
-      const addedCount = Array.isArray(data.generatedItems) ? data.generatedItems.length : 0;
+      const addedCount =
+        typeof data.addedCount === 'number'
+          ? data.addedCount
+          : Array.isArray(data.newItems)
+            ? data.newItems.length
+            : Array.isArray(data.generatedItems)
+              ? data.generatedItems.length
+              : 0;
       setNotice({
         type: 'success',
         text: isBangla
@@ -1217,6 +1742,311 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       });
     } finally {
       setGeneratingKnowledge(false);
+    }
+  };
+
+  const handleImportWebsite = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!user || !auth.currentUser || importingWebsite) return;
+
+    const trimmedUrl = websiteUrlInput.trim();
+    if (!trimmedUrl) {
+      setWebsiteImportStatus({
+        type: 'error',
+        text: t(
+          'Please enter your business website URL (e.g. https://yourbusiness.com).',
+          'অনুগ্রহ করে আপনার ব্যবসার ওয়েবসাইট লিংক দিন (যেমন: https://yourbusiness.com)।'
+        ),
+      });
+      return;
+    }
+
+    setImportingWebsite(true);
+    setWebsiteImportStatus(null);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/knowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          action: 'import_website',
+          websiteUrl: trimmedUrl,
+          language: isBangla ? 'bn' : 'en',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(
+          data?.error ||
+            t(
+              'Could not import website content. Please verify the URL is publicly accessible.',
+              'ওয়েবসাইটের তথ্য ইমপোর্ট করা যায়নি। লিংকটি সঠিকভাবে পাবলিকলি ওপেন হয় কি না চেক করুন।'
+            )
+        );
+      }
+
+      const nextWebsiteUrl = String(data.websiteUrl || trimmedUrl);
+      const nextWebsiteText = String(data.websiteKnowledgeText || '');
+      const nextImportedAt = String(data.websiteImportedAt || new Date().toISOString());
+      const nextPages = typeof data.websitePagesCrawled === 'number' ? data.websitePagesCrawled : 1;
+      const nextItems: MirrorBotKnowledgeItem[] = Array.isArray(data.knowledgeItems)
+        ? data.knowledgeItems
+        : knowledgeItems;
+      const importedCardsCount =
+        typeof data.importedCardsCount === 'number' ? data.importedCardsCount : 0;
+
+      setImportedWebsiteUrl(nextWebsiteUrl);
+      setWebsiteUrlInput(nextWebsiteUrl);
+      setWebsiteKnowledgeText(nextWebsiteText);
+      setWebsiteKnowledgeDirty(false);
+      setWebsiteImportedAt(nextImportedAt);
+      setWebsitePagesCrawled(nextPages);
+      setKnowledgeItems(nextItems);
+      setShowWebsitePreview(true);
+
+      await saveMirrorBotKnowledgeToVault(user.uid, {
+        knowledgeText,
+        knowledgeItems: nextItems,
+        autoLearnKnowledge,
+        websiteUrl: nextWebsiteUrl,
+        websiteKnowledgeText: nextWebsiteText,
+        websiteImportedAt: nextImportedAt,
+        websitePagesCrawled: nextPages,
+      });
+
+      // Offer extracted identity for explicit review — NEVER overwrite manual Business Identity automatically
+      const ext = data.extractedIdentity;
+      if (
+        ext &&
+        typeof ext === 'object' &&
+        (ext.businessName || ext.businessDescription || ext.businessCategory || ext.contactInformation)
+      ) {
+        setExtractedWebsiteIdentity({
+          businessName: String(ext.businessName || '').trim(),
+          businessDescription: String(ext.businessDescription || '').trim(),
+          businessCategory: String(ext.businessCategory || '').trim(),
+          contactInformation: String(ext.contactInformation || '').trim(),
+          websiteUrl: String(ext.websiteUrl || nextWebsiteUrl).trim(),
+        });
+      } else {
+        setExtractedWebsiteIdentity(null);
+      }
+
+      const msg = isBangla
+        ? `ওয়েবসাইট থেকে ${nextPages}টি পেজ অ্যানালাইসিস করে ${importedCardsCount}টি নলেজ কার্ড ইমপোর্ট হয়েছে! নিচে রিভিউ ও এডিট করতে পারবেন।`
+        : `Imported business knowledge from ${nextPages} page${nextPages === 1 ? '' : 's'} and saved ${importedCardsCount} structured website card${importedCardsCount === 1 ? '' : 's'}! You can review and edit it below.`;
+
+      setWebsiteImportStatus({ type: 'success', text: msg });
+      setNotice({ type: 'success', text: msg });
+    } catch (err: any) {
+      const errMsg =
+        err?.message ||
+        t(
+          'Unable to import website right now. Please try again.',
+          'এই মুহূর্তে ওয়েবসাইট ইমপোর্ট করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        );
+      setWebsiteImportStatus({ type: 'error', text: errMsg });
+      setNotice({ type: 'error', text: errMsg });
+    } finally {
+      setImportingWebsite(false);
+    }
+  };
+
+  const handleSaveEditedWebsiteKnowledge = async () => {
+    if (!user || !auth.currentUser || savingWebsiteKnowledge) return;
+    setSavingWebsiteKnowledge(true);
+    setWebsiteImportStatus(null);
+    try {
+      const cleanedText = websiteKnowledgeText.trim().slice(0, 10000);
+      await saveMirrorBotKnowledgeToVault(user.uid, {
+        knowledgeText,
+        knowledgeItems,
+        autoLearnKnowledge,
+        websiteUrl: importedWebsiteUrl || websiteUrlInput.trim(),
+        websiteKnowledgeText: cleanedText,
+        websiteImportedAt: websiteImportedAt || new Date().toISOString(),
+        websitePagesCrawled,
+      });
+
+      const headers = await getBearerHeaders();
+      if (headers.Authorization) {
+        await fetch('/api/mirrorbot/knowledge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            action: 'save_website_knowledge',
+            websiteUrl: importedWebsiteUrl || websiteUrlInput.trim(),
+            websiteKnowledgeText: cleanedText,
+          }),
+        });
+      }
+
+      setWebsiteKnowledgeText(cleanedText);
+      setWebsiteKnowledgeDirty(false);
+      setWebsiteImportStatus({
+        type: 'success',
+        text: t(
+          'Edited website knowledge saved and synced live!',
+          'এডিট করা ওয়েবসাইট নলেজ সংরক্ষণ ও লাইভ সিঙ্ক হয়েছে!'
+        ),
+      });
+    } catch {
+      setWebsiteImportStatus({
+        type: 'error',
+        text: t('Could not save edited website knowledge.', 'এডিট করা ওয়েবসাইট নলেজ সেভ করা যায়নি।'),
+      });
+    } finally {
+      setSavingWebsiteKnowledge(false);
+    }
+  };
+
+  const handleApplyExtractedWebsiteIdentity = async () => {
+    if (!user || !extractedWebsiteIdentity || applyingWebsiteIdentity) return;
+    setApplyingWebsiteIdentity(true);
+    setWebsiteImportStatus(null);
+    try {
+      const currentIdentity = sanitizeVaultBusinessIdentity(
+        vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
+        {
+          businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || '',
+          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
+          websiteUrl: vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
+        }
+      );
+
+      const mergedIdentity = sanitizeVaultBusinessIdentity({
+        businessName: extractedWebsiteIdentity.businessName || currentIdentity.businessName,
+        businessDescription:
+          extractedWebsiteIdentity.businessDescription || currentIdentity.businessDescription,
+        websiteUrl: extractedWebsiteIdentity.websiteUrl || currentIdentity.websiteUrl,
+        businessCategory:
+          extractedWebsiteIdentity.businessCategory || currentIdentity.businessCategory,
+        contactInformation:
+          extractedWebsiteIdentity.contactInformation || currentIdentity.contactInformation,
+        botName: currentIdentity.botName || 'AI Assistant',
+        botDescription: currentIdentity.botDescription,
+      });
+
+      const currentPoints =
+        vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
+          ? vaultWorkspace.workPoints
+          : backendWorkspace?.workPoints || [];
+      const currentAutoReply =
+        vaultWorkspace?.autoReplyEnabled ?? backendWorkspace?.autoReplyEnabled ?? true;
+
+      if (onSaveBusinessInfo) {
+        await onSaveBusinessInfo({
+          businessName: mergedIdentity.businessName || 'My Business',
+          botName: mergedIdentity.botName || 'AI Assistant',
+          workPoints: currentPoints,
+          autoReplyEnabled: currentAutoReply,
+          businessIdentity: mergedIdentity,
+          aiPersonality,
+        });
+      } else {
+        await saveMirrorBotWorkspaceToVault(user.uid, {
+          businessName: mergedIdentity.businessName || 'My Business',
+          botName: mergedIdentity.botName || 'AI Assistant',
+          workPoints: currentPoints,
+          autoReplyEnabled: currentAutoReply,
+          businessIdentity: mergedIdentity,
+          aiPersonality,
+        });
+        const headers = await getBearerHeaders();
+        if (headers.Authorization) {
+          const res = await fetch('/api/mirrorbot/meta-connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              action: 'save_profile',
+              businessName: mergedIdentity.businessName || 'My Business',
+              botName: mergedIdentity.botName || 'AI Assistant',
+              websiteUrl: mergedIdentity.websiteUrl,
+              workPoints: currentPoints,
+              autoReplyEnabled: currentAutoReply,
+              businessIdentity: mergedIdentity,
+              aiPersonality,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.workspace) {
+            mergeBackendWorkspace(data.workspace, 'status');
+          }
+        }
+      }
+
+      setExtractedWebsiteIdentity(null);
+      setWebsiteImportStatus({
+        type: 'success',
+        text: t(
+          'Extracted website details applied to your Business Identity!',
+          'ওয়েবসাইট থেকে পাওয়া তথ্য আপনার বিজনেস আইডেন্টিটিতে যুক্ত হয়েছে!'
+        ),
+      });
+    } catch {
+      setWebsiteImportStatus({
+        type: 'error',
+        text: t(
+          'Could not apply extracted identity right now.',
+          'তথ্যগুলো বিজনেস আইডেন্টিটিতে যুক্ত করা যায়নি।'
+        ),
+      });
+    } finally {
+      setApplyingWebsiteIdentity(false);
+    }
+  };
+
+  const handleClearWebsiteKnowledge = async () => {
+    if (!user || !auth.currentUser || clearingWebsite) return;
+    setClearingWebsite(true);
+    setWebsiteImportStatus(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/knowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ action: 'clear_website' }),
+      });
+      const data = await res.json().catch(() => null);
+      const nextItems: MirrorBotKnowledgeItem[] = Array.isArray(data?.knowledgeItems)
+        ? data.knowledgeItems
+        : knowledgeItems.filter((item) => item.source !== 'website_import');
+
+      setImportedWebsiteUrl('');
+      setWebsiteUrlInput('');
+      setWebsiteKnowledgeText('');
+      setWebsiteKnowledgeDirty(false);
+      setWebsiteImportedAt('');
+      setWebsitePagesCrawled(0);
+      setExtractedWebsiteIdentity(null);
+      setShowWebsitePreview(false);
+      setKnowledgeItems(nextItems);
+
+      await saveMirrorBotKnowledgeToVault(user.uid, {
+        knowledgeText,
+        knowledgeItems: nextItems,
+        autoLearnKnowledge,
+        websiteUrl: '',
+        websiteKnowledgeText: '',
+        websiteImportedAt: '',
+        websitePagesCrawled: 0,
+      });
+
+      setWebsiteImportStatus({
+        type: 'success',
+        text: t(
+          'Imported website knowledge removed. Your manual business data remains intact.',
+          'ইমপোর্ট করা ওয়েবসাইটের তথ্য মুছে ফেলা হয়েছে। আপনার ম্যানুয়াল ডাটা অক্ষুণ্ণ রয়েছে।'
+        ),
+      });
+    } catch {
+      setWebsiteImportStatus({
+        type: 'error',
+        text: t('Could not remove website knowledge.', 'ওয়েবসাইটের তথ্য মুছে ফেলা যায়নি।'),
+      });
+    } finally {
+      setClearingWebsite(false);
     }
   };
 
@@ -1290,13 +2120,24 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           senderName: testSenderName.trim() || (isBangla ? 'টেস্ট কাস্টমার' : 'Test Customer'),
           message: trimmedMessage,
           businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
-          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot',
+          botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
+          businessIdentity: sanitizeVaultBusinessIdentity(
+            vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
+            {
+              businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || '',
+              botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
+              websiteUrl: importedWebsiteUrl,
+            }
+          ),
+          aiPersonality,
           workPoints:
             vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
               ? vaultWorkspace.workPoints
               : backendWorkspace?.workPoints || [],
           knowledgeText,
           knowledgeItems,
+          websiteUrl: importedWebsiteUrl,
+          websiteKnowledgeText,
           autoLearnKnowledge,
         }),
       });
@@ -1484,10 +2325,29 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     );
   }
 
-  // Merge Firestore Vault state (source of truth for business info) & live backend channel status
-  const activeBusinessName =
-    vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business';
-  const activeBotName = vaultWorkspace?.botName || backendWorkspace?.botName || 'Mirror Bot';
+  // Merge Firestore Vault state (source of truth for business identity) & live backend channel status
+  const savedBusinessIdentity = sanitizeVaultBusinessIdentity(
+    vaultWorkspace?.businessIdentity || backendWorkspace?.businessIdentity,
+    {
+      businessName: vaultWorkspace?.businessName || backendWorkspace?.businessName || 'My Business',
+      botName: vaultWorkspace?.botName || backendWorkspace?.botName || 'AI Assistant',
+      websiteUrl: importedWebsiteUrl || vaultWorkspace?.websiteUrl || backendWorkspace?.websiteUrl || '',
+    }
+  );
+  const liveBusinessIdentity: MirrorBotBusinessIdentity = isEditingBusiness
+    ? sanitizeVaultBusinessIdentity({
+        businessName: editBusinessName || savedBusinessIdentity.businessName,
+        businessDescription: editBusinessDescription,
+        websiteUrl: editWebsiteUrl,
+        businessCategory: editBusinessCategory,
+        contactInformation: editContactInformation,
+        botName: editBotName || 'AI Assistant',
+        botDescription: editBotDescription,
+      })
+    : savedBusinessIdentity;
+
+  const activeBusinessName = liveBusinessIdentity.businessName || 'My Business';
+  const activeBotName = liveBusinessIdentity.botName || 'AI Assistant';
   const activeWorkPoints =
     vaultWorkspace?.workPoints && vaultWorkspace.workPoints.length > 0
       ? vaultWorkspace.workPoints
@@ -1587,6 +2447,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
   const getSourceMeta = (src: MirrorBotKnowledgeSource) => {
     switch (src) {
+      case 'website_import':
+        return {
+          label: t('Website Import', 'ওয়েবসাইট ইমপোর্ট'),
+          cls: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-300',
+        };
       case 'ai_generated':
         return {
           label: t('AI Generated', 'এআই জেনারেটেড'),
@@ -1958,7 +2823,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
       {/* Main 2-Column Workspace: Business Info (Inline Editable) + Connect Channels */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Business Profile (Inline View & Edit — Never Hides Overview) */}
+        {/* Left: Custom Business & AI Assistant Identity (Inline View & Edit) */}
         <div className="lg:col-span-5 rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -1972,45 +2837,90 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                 className="h-6 w-6 rounded-md object-contain shrink-0"
               />
               <h2 className="font-display text-lg font-bold text-[#F5F7F2]">
-                {t('Business Info', 'ব্যবসার তথ্য')}
+                {t('Business Identity', 'বিজনেস আইডেন্টিটি')}
               </h2>
             </div>
-            <span className="inline-flex items-center gap-1 rounded-md border border-[#B7F34A]/30 bg-[#B7F34A]/10 px-2 py-0.5 text-[10px] font-bold text-[#B7F34A]">
-              <Lock size={10} />
-              <span>{t('Vault Synced', 'ভল্টে সিঙ্কড')}</span>
+            <span className="text-[11px] font-medium text-[#B7F34A]">
+              {t('Vault Synced', 'ভল্টে সিঙ্কড')}
             </span>
           </div>
 
           {!isEditingBusiness ? (
             <>
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
                   <span className="block text-[11px] text-[#707A72]">
-                    {t('Business', 'ব্যবসার নাম')}
+                    {t('Business Name', 'ব্যবসার নাম')}
                   </span>
                   <p className="text-sm font-semibold text-[#F5F7F2] mt-0.5 break-words">
                     {activeBusinessName}
                   </p>
+                  {savedBusinessIdentity.businessCategory && (
+                    <p className="text-[11px] text-[#A1AAA2] mt-0.5">
+                      {savedBusinessIdentity.businessCategory}
+                    </p>
+                  )}
                 </div>
+
+                {savedBusinessIdentity.businessDescription && (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
+                    <span className="block text-[11px] text-[#707A72]">
+                      {t('Business Description', 'ব্যবসার বিবরণ')}
+                    </span>
+                    <p className="text-xs text-[#D4DBD5] mt-0.5 leading-relaxed whitespace-pre-wrap break-words">
+                      {savedBusinessIdentity.businessDescription}
+                    </p>
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3">
                   <span className="block text-[11px] text-[#707A72]">
-                    {t('AI Bot Name', 'এআই বটের নাম')}
+                    {t('AI Assistant Name', 'এআই অ্যাসিস্ট্যান্টের নাম')}
                   </span>
                   <p className="text-sm font-semibold text-[#B7F34A] mt-0.5 break-words">
                     {activeBotName}
                   </p>
+                  {savedBusinessIdentity.botDescription && (
+                    <p className="text-[11px] text-[#A1AAA2] mt-1 leading-relaxed break-words">
+                      {savedBusinessIdentity.botDescription}
+                    </p>
+                  )}
                 </div>
+
+                {(savedBusinessIdentity.websiteUrl || savedBusinessIdentity.contactInformation) && (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3 space-y-1.5 text-xs">
+                    {savedBusinessIdentity.websiteUrl && (
+                      <div className="truncate">
+                        <span className="text-[11px] text-[#707A72] mr-1.5">
+                          {t('Website:', 'ওয়েবসাইট:')}
+                        </span>
+                        <span className="font-mono text-cyan-300">
+                          {savedBusinessIdentity.websiteUrl}
+                        </span>
+                      </div>
+                    )}
+                    {savedBusinessIdentity.contactInformation && (
+                      <div className="break-words">
+                        <span className="text-[11px] text-[#707A72] mr-1.5">
+                          {t('Contact:', 'যোগাযোগ:')}
+                        </span>
+                        <span className="text-[#D4DBD5]">
+                          {savedBusinessIdentity.contactInformation}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#0B0D0C] px-3.5 py-3 space-y-2">
                   <span className="block text-[11px] text-[#707A72]">
-                    {t('What you work with', 'আপনি কী নিয়ে কাজ করেন')}
+                    {t('Key Products & Services', 'প্রধান পণ্য ও সার্ভিস')}
                   </span>
                   {activeWorkPoints.length === 0 ? (
                     <p className="text-xs text-[#A1AAA2]">
                       {t(
-                        'No business points added yet. Click edit below to add your products & services.',
-                        'এখনো ব্যবসার পয়েন্ট যোগ করা হয়নি। নিচে এডিট বাটনে ক্লিক করে পণ্য ও সার্ভিস যোগ করুন।'
+                        'Configure your business description, AI assistant name, contact info, and key services so every reply matches your brand.',
+                        'আপনার ব্যবসার বিবরণ, এআই অ্যাসিস্ট্যান্টের নাম, যোগাযোগ ও প্রধান সার্ভিস সেট করুন যাতে প্রতিটি রিপ্লাই আপনার ব্র্যান্ডের সাথে মিলে যায়।'
                       )}
                     </p>
                   ) : (
@@ -2035,11 +2945,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                 className="w-full min-h-[44px] rounded-xl glossy-btn py-3 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Edit3 size={14} />
-                <span>{t('Edit Business Info', 'ব্যবসার তথ্য এডিট করুন')}</span>
+                <span>{t('Edit Business Identity', 'বিজনেস আইডেন্টিটি এডিট করুন')}</span>
               </button>
             </>
           ) : (
-            <form onSubmit={handleSaveInlineBusiness} className="space-y-4">
+            <form onSubmit={handleSaveInlineBusiness} className="space-y-3.5">
               <div>
                 <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
                   {t('Business Name *', 'ব্যবসার নাম *')}
@@ -2047,61 +2957,144 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                 <input
                   type="text"
                   required
-                  maxLength={120}
+                  maxLength={100}
                   value={editBusinessName}
                   onChange={(e) => setEditBusinessName(e.target.value)}
-                  placeholder="e.g. Dhaka Sneaker House"
+                  placeholder="e.g. ABC Fashion / Tech World"
                   className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
                 />
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] text-[#A1AAA2] font-medium">
-                    {t('AI Bot Name', 'এআই বটের নাম')}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleSuggestBotNames}
-                    disabled={suggestingNames}
-                    className="text-[11px] text-[#B7F34A] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                  >
-                    {suggestingNames ? (
-                      <Loader2 size={11} className="animate-spin" />
-                    ) : (
-                      <Wand2 size={11} />
-                    )}
-                    <span>{t('Suggest', 'সাজেশন')}</span>
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={editBotName}
-                  onChange={(e) => setEditBotName(e.target.value)}
-                  placeholder="Mirror Bot"
-                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
+                  {t('Business Description', 'ব্যবসার বিবরণ')}
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={editBusinessDescription}
+                  onChange={(e) => setEditBusinessDescription(e.target.value)}
+                  placeholder={t(
+                    'Briefly describe what your business sells or offers, your target customers, and what makes you unique.',
+                    'আপনার ব্যবসা কী বিক্রি বা সার্ভিস দেয় এবং কাস্টমারদের কী সুবিধা দেন তা সংক্ষেপে লিখুন।'
+                  )}
+                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none resize-y"
                 />
-                {suggestedNames.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {suggestedNames.map((name) => (
-                      <button
-                        key={name}
-                        type="button"
-                        onClick={() => setEditBotName(name)}
-                        className="rounded-lg border border-white/[0.1] bg-[#0B0D0C] hover:border-[#B7F34A]/50 px-2 py-1 text-[11px] text-[#D4DBD5] cursor-pointer"
-                      >
-                        {name}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
-              <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
+                    {t('Business Category (Optional)', 'ব্যবসার ক্যাটাগরি (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={editBusinessCategory}
+                    onChange={(e) => setEditBusinessCategory(e.target.value)}
+                    placeholder={t('e.g. Fashion & Apparel', 'যেমন: ফ্যাশন ও পোশাক')}
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
+                    {t('Website URL (Optional)', 'ওয়েবসাইট লিংক (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="url"
+                    maxLength={300}
+                    value={editWebsiteUrl}
+                    onChange={(e) => setEditWebsiteUrl(e.target.value)}
+                    placeholder="https://yourbusiness.com"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
+                  {t('Contact Information (Optional)', 'যোগাযোগের তথ্য (ঐচ্ছিক)')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={editContactInformation}
+                  onChange={(e) => setEditContactInformation(e.target.value)}
+                  placeholder={t(
+                    'e.g. Phone/WhatsApp: 017XXXXXXXX, Email: support@yourbusiness.com',
+                    'যেমন: ফোন/হোয়াটসঅ্যাপ: ০১৭XXXXXXXX, ইমেইল: support@yourbusiness.com'
+                  )}
+                  className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-white/[0.08] space-y-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-[#A1AAA2] font-medium">
+                      {t('AI Assistant Name (Bot Name)', 'এআই অ্যাসিস্ট্যান্টের নাম (বট নাম)')}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleSuggestBotNames}
+                      disabled={suggestingNames}
+                      className="text-[11px] text-[#B7F34A] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      {suggestingNames ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <Wand2 size={11} />
+                      )}
+                      <span>{t('Suggest', 'সাজেশন')}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={50}
+                    value={editBotName}
+                    onChange={(e) => setEditBotName(e.target.value)}
+                    placeholder="e.g. Mira, Alex, Support Assistant"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                  />
+                  {suggestedNames.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {suggestedNames.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setEditBotName(name)}
+                          className="rounded-lg border border-white/[0.1] bg-[#0B0D0C] hover:border-[#B7F34A]/50 px-2 py-1 text-[11px] text-[#D4DBD5] cursor-pointer"
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-[#A1AAA2] mb-1 font-medium">
+                    {t('Assistant Role / Description (Optional)', 'অ্যাসিস্ট্যান্টের ভূমিকা / বিবরণ (ঐচ্ছিক)')}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={editBotDescription}
+                    onChange={(e) => setEditBotDescription(e.target.value)}
+                    placeholder={t(
+                      'e.g. Sales & style advisor helping customers choose sizes and place orders',
+                      'যেমন: কাস্টমারদের সঠিক সাইজ বাছাই ও অর্ডার নিতে সহায়তা করে'
+                    )}
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] text-[#A1AAA2] font-medium">
-                    {t('What you work with', 'আপনি কী নিয়ে কাজ করেন')}
+                    {t('Key Products & Services', 'প্রধান পণ্য ও সার্ভিস')}
                   </label>
                   {editWorkPoints.length < 8 && (
                     <button
@@ -2129,7 +3122,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                         placeholder={
                           idx === 0
                             ? t('e.g. Premium sneakers (৳1,500–৳4,500)', 'যেমন: প্রিমিয়াম স্নিকার্স (৳১,৫০০–৳৪,৫০০)')
-                            : t('e.g. Cash on delivery across BD', 'যেমন: সারাদেশে ক্যাশ অন ডেলিভারি')
+                            : t('e.g. Delivery across Bangladesh', 'যেমন: সারাদেশে হোম ডেলিভারি')
                         }
                         className="flex-1 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#B7F34A] focus:outline-none"
                       />
@@ -2161,7 +3154,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                   ) : (
                     <Save size={13} />
                   )}
-                  <span>{savingBusiness ? t('Saving...', 'সেভ হচ্ছে...') : t('Save Info', 'সেভ করুন')}</span>
+                  <span>
+                    {savingBusiness
+                      ? t('Saving...', 'সেভ হচ্ছে...')
+                      : t('Save Identity', 'আইডেন্টিটি সেভ করুন')}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -2228,7 +3225,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {ch.connected ? (
                         <button
                           type="button"
@@ -2239,33 +3236,176 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                           <span>{t('Disconnect', 'ডিসকানেক্ট')}</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleConnectChannel(ch.key)}
-                          disabled={isBusy || loadingStatus}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
-                        >
-                          {isBusy ? (
-                            <>
-                              <Loader2 size={13} className="animate-spin text-black" />
-                              <span>{t('Connecting...', 'কানেক্ট হচ্ছে...')}</span>
-                            </>
-                          ) : (
-                            <>
-                              <ExternalLink size={13} />
-                              <span>{ch.ctaLabel}</span>
-                            </>
+                        <>
+                          {ch.key === 'whatsapp' && (
+                            <button
+                              type="button"
+                              onClick={() => setShowDirectWaForm((prev) => !prev)}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#171C19] px-3 py-2 text-xs font-semibold text-[#D4DBD5] hover:border-[#4ADE80]/50 hover:text-[#F5F7F2] cursor-pointer"
+                            >
+                              <Wrench size={13} className="text-[#4ADE80]" />
+                              <span>{t('Phone ID & Token', 'Phone ID ও Token')}</span>
+                            </button>
                           )}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => handleConnectChannel(ch.key)}
+                            disabled={isBusy || loadingStatus}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <>
+                                <Loader2 size={13} className="animate-spin text-black" />
+                                <span>{t('Connecting...', 'কানেক্ট হচ্ছে...')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <ExternalLink size={13} />
+                                <span>{ch.ctaLabel}</span>
+                              </>
+                            )}
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
+
+                  {/* Direct WhatsApp Cloud API Connect Panel (Phone Number ID + Access Token + Owner Env Sync) */}
+                  {ch.key === 'whatsapp' && !ch.connected && showDirectWaForm && (
+                    <div className="mt-4 pt-4 border-t border-white/[0.08] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-[#F5F7F2]">
+                            {t(
+                              'Direct WhatsApp Cloud API Connect',
+                              'ডিরেক্ট হোয়াটসঅ্যাপ ক্লাউড এপিআই কানেক্ট'
+                            )}
+                          </p>
+                          <p className="text-[11px] text-[#A1AAA2]">
+                            {t(
+                              'Verified live with Meta and saved encrypted in Firestore (stays permanently connected).',
+                              'মেটার সাথে লাইভ ভেরিফাই করে Firestore-এ এনক্রিপ্টেড অবস্থায় স্থায়ীভাবে সেভ হবে।'
+                            )}
+                          </p>
+                        </div>
+                        {isOwnerAdmin && envWhatsAppConfigured && (
+                          <button
+                            type="button"
+                            onClick={handleConnectWhatsAppEnv}
+                            disabled={syncingEnvWa}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#4ADE80]/40 bg-[#4ADE80]/10 px-3 py-1.5 text-[11px] font-bold text-[#4ADE80] hover:bg-[#4ADE80]/20 cursor-pointer disabled:opacity-60"
+                          >
+                            {syncingEnvWa ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Zap size={12} />
+                            )}
+                            <span>
+                              {syncingEnvWa
+                                ? t('Syncing...', 'সিঙ্ক হচ্ছে...')
+                                : t(
+                                    `Connect from Server Env (${envWhatsAppPhoneId})`,
+                                    `Server Env থেকে কানেক্ট (${envWhatsAppPhoneId})`
+                                  )}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <form onSubmit={handleConnectWhatsAppDirect} className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] text-[#A1AAA2] mb-1">
+                              {t('WhatsApp Phone Number ID *', 'WhatsApp Phone Number ID *')}
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              inputMode="numeric"
+                              value={directWaPhoneId}
+                              onChange={(e) => setDirectWaPhoneId(e.target.value)}
+                              placeholder="e.g. 582910473829104"
+                              className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#A1AAA2] mb-1">
+                              {t('WhatsApp Business Account (WABA) ID (optional)', 'WABA ID (ঐচ্ছিক)')}
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={directWaWabaId}
+                              onChange={(e) => setDirectWaWabaId(e.target.value)}
+                              placeholder="e.g. 492817364512345"
+                              className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-[#A1AAA2] mb-1">
+                            {t('Permanent / System User Access Token *', 'WhatsApp Access Token *')}
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            autoComplete="off"
+                            value={directWaToken}
+                            onChange={(e) => setDirectWaToken(e.target.value)}
+                            placeholder="EAAG..."
+                            className="w-full rounded-xl border border-white/[0.1] bg-[#121614] px-3 py-2 text-xs font-mono text-[#F5F7F2] placeholder:text-[#707A72] focus:border-[#4ADE80] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="submit"
+                            disabled={savingDirectWa}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl glossy-btn px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            {savingDirectWa ? (
+                              <Loader2 size={13} className="animate-spin text-black" />
+                            ) : (
+                              <CheckCircle2 size={13} />
+                            )}
+                            <span>
+                              {savingDirectWa
+                                ? t('Verifying & Connecting...', 'ভেরিফাই ও কানেক্ট হচ্ছে...')
+                                : t('Verify & Save WhatsApp', 'ভেরিফাই ও সেভ করুন')}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowDirectWaForm(false)}
+                            className="min-h-[38px] rounded-xl border border-white/[0.12] bg-[#121614] px-3.5 py-2 text-xs font-semibold text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
+                          >
+                            {t('Cancel', 'বাতিল')}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         </div>
       </div>
+
+      {/* AI Personality & Communication Style Configuration Section */}
+      <MirrorBotPersonalityPanel
+        value={aiPersonality}
+        onChange={(next) => {
+          setAiPersonality(next);
+          setPersonalityDirty(true);
+          setPersonalityNotice(null);
+        }}
+        onSave={handleSaveAiPersonality}
+        saving={savingPersonality}
+        dirty={personalityDirty}
+        savedNotice={personalityNotice}
+      />
 
       {/* Business Data & AI Knowledge Integration Section */}
       <section className="rounded-2xl border border-white/[0.09] bg-[#121614] p-5 sm:p-6 space-y-5">
@@ -2306,6 +3446,252 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
               {t('Auto-Learn', 'অটো-লার্ন')}: {autoLearnKnowledge ? t('ON', 'চালু') : t('OFF', 'বন্ধ')}
             </span>
           </button>
+        </div>
+
+        {/* Website Knowledge Import Box (Strictly Isolated Per Business Workspace) */}
+        <div className="rounded-xl border border-cyan-400/25 bg-cyan-400/[0.04] p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Globe size={14} className="text-cyan-300 shrink-0" />
+                <span className="text-xs font-bold text-[#F5F7F2]">
+                  {t('Import Knowledge from Your Website', 'আপনার ওয়েবসাইট থেকে ব্যবসার তথ্য ইমপোর্ট করুন')}
+                </span>
+                {importedWebsiteUrl && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/35 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                    <CheckCircle2 size={10} />
+                    <span>
+                      {websitePagesCrawled > 0
+                        ? isBangla
+                          ? `${websitePagesCrawled}টি পেজ সিঙ্কড`
+                          : `${websitePagesCrawled} page${websitePagesCrawled === 1 ? '' : 's'} synced`
+                        : t('Synced', 'সিঙ্কড')}
+                    </span>
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#A1AAA2] leading-relaxed">
+                {t(
+                  'Enter your website URL to automatically extract your business name, services, products, pricing, FAQs, policies, and contact info. Isolated strictly to your workspace—your manual data below always takes priority.',
+                  'আপনার ওয়েবসাইট লিংক দিন—মিরর বট নিরাপদভাবে হোমপেজ, সার্ভিস, প্রোডাক্ট, দাম, FAQ, পলিসি ও যোগাযোগের তথ্য ইমপোর্ট করে শুধু আপনার ব্যবসার জন্য সংরক্ষণ করবে।'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleImportWebsite} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="text"
+              inputMode="url"
+              maxLength={300}
+              value={websiteUrlInput}
+              onChange={(e) => setWebsiteUrlInput(e.target.value)}
+              disabled={importingWebsite}
+              placeholder={t(
+                'https://yourbusiness.com',
+                'https://yourbusiness.com'
+              )}
+              className="sm:col-span-8 rounded-xl border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-xs text-[#F5F7F2] placeholder:text-[#707A72] focus:border-cyan-400/60 focus:outline-none disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={importingWebsite || !websiteUrlInput.trim()}
+              className="sm:col-span-4 min-h-[40px] rounded-xl glossy-btn px-4 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {importingWebsite ? (
+                <>
+                  <Loader2 size={13} className="animate-spin text-black" />
+                  <span>{t('Importing Website...', 'ওয়েবসাইট ইমপোর্ট হচ্ছে...')}</span>
+                </>
+              ) : (
+                <>
+                  <Globe size={13} />
+                  <span>
+                    {importedWebsiteUrl
+                      ? t('Re-import Website', 'আবার ইমপোর্ট করুন')
+                      : t('Import Website', 'ওয়েবসাইট ইমপোর্ট করুন')}
+                  </span>
+                </>
+              )}
+            </button>
+          </form>
+
+          {importingWebsite && (
+            <div className="flex items-center gap-2 rounded-lg border border-cyan-400/20 bg-[#0B0D0C] px-3 py-2 text-[11px] text-cyan-200">
+              <Loader2 size={12} className="animate-spin shrink-0" />
+              <span>
+                {t(
+                  'Securely crawling your website pages (About, Services, Products, Pricing, FAQ, Contact) and extracting verified business knowledge...',
+                  'নিরাপদভাবে আপনার ওয়েবসাইটের পেজগুলো (About, Services, Products, Pricing, FAQ, Contact) অ্যানালাইসিস করে ব্যবসার তথ্য সাজানো হচ্ছে...'
+                )}
+              </span>
+            </div>
+          )}
+
+          {websiteImportStatus && (
+            <div
+              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                websiteImportStatus.type === 'success'
+                  ? 'border-[#B7F34A]/35 bg-[#B7F34A]/10 text-[#D9F99D]'
+                  : 'border-red-500/35 bg-red-500/10 text-red-200'
+              }`}
+            >
+              {websiteImportStatus.type === 'success' ? (
+                <CheckCircle2 size={13} className="shrink-0 mt-0.5 text-[#B7F34A]" />
+              ) : (
+                <AlertCircle size={13} className="shrink-0 mt-0.5 text-red-400" />
+              )}
+              <span className="leading-relaxed">{websiteImportStatus.text}</span>
+            </div>
+          )}
+
+          {importedWebsiteUrl && (
+            <div className="rounded-lg border border-white/[0.08] bg-[#0B0D0C] px-3 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="font-mono text-cyan-300 truncate max-w-[260px] sm:max-w-[360px]">
+                    {importedWebsiteUrl}
+                  </span>
+                  {websiteImportedAt && (
+                    <span className="text-[#707A72]">
+                      · {t('Updated', 'আপডেট')}: {formatReplyTimestamp(websiteImportedAt, isBangla)}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {websiteKnowledgeText && (
+                    <button
+                      type="button"
+                      onClick={() => setShowWebsitePreview((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#121614] px-2.5 py-1 text-[10px] font-semibold text-[#D4DBD5] hover:border-cyan-400/40 hover:text-cyan-200 cursor-pointer"
+                    >
+                      {showWebsitePreview ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                      <span>
+                        {showWebsitePreview
+                          ? t('Hide Extracted Info', 'তথ্য লুকান')
+                          : t('View Extracted Info', 'ইমপোর্ট করা তথ্য দেখুন')}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearWebsiteKnowledge}
+                    disabled={clearingWebsite}
+                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-[#121614] px-2 py-1 text-[10px] font-semibold text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 cursor-pointer disabled:opacity-60"
+                  >
+                    {clearingWebsite ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
+                    <span>{t('Remove', 'মুছুন')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {extractedWebsiteIdentity && (
+                <div className="rounded-lg border border-[#B7F34A]/30 bg-[#B7F34A]/[0.05] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#B7F34A]">
+                      {t(
+                        'Business Identity Details Found on Website (Optional Apply)',
+                        'ওয়েবসাইটে পাওয়া বিজনেস আইডেন্টিটি তথ্য (ঐচ্ছিক)'
+                      )}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleApplyExtractedWebsiteIdentity}
+                        disabled={applyingWebsiteIdentity}
+                        className="rounded-md bg-[#B7F34A] px-2.5 py-1 text-[10px] font-bold text-black hover:opacity-90 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        {applyingWebsiteIdentity ? (
+                          <Loader2 size={10} className="animate-spin" />
+                        ) : (
+                          <Check size={10} />
+                        )}
+                        <span>{t('Apply to Business Identity', 'বিজনেস আইডেন্টিটিতে যুক্ত করুন')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExtractedWebsiteIdentity(null)}
+                        className="rounded-md border border-white/[0.12] px-2 py-1 text-[10px] text-[#A1AAA2] hover:text-[#F5F7F2] cursor-pointer"
+                      >
+                        {t('Dismiss', 'বাদ দিন')}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-[#D4DBD5] space-y-1">
+                    {extractedWebsiteIdentity.businessName && (
+                      <p>
+                        <strong className="text-[#F5F7F2]">{t('Name:', 'নাম:')}</strong>{' '}
+                        {extractedWebsiteIdentity.businessName}
+                      </p>
+                    )}
+                    {extractedWebsiteIdentity.businessCategory && (
+                      <p>
+                        <strong className="text-[#F5F7F2]">{t('Category:', 'ক্যাটাগরি:')}</strong>{' '}
+                        {extractedWebsiteIdentity.businessCategory}
+                      </p>
+                    )}
+                    {extractedWebsiteIdentity.businessDescription && (
+                      <p className="line-clamp-2">
+                        <strong className="text-[#F5F7F2]">{t('Description:', 'বিবরণ:')}</strong>{' '}
+                        {extractedWebsiteIdentity.businessDescription}
+                      </p>
+                    )}
+                    {extractedWebsiteIdentity.contactInformation && (
+                      <p>
+                        <strong className="text-[#F5F7F2]">{t('Contact:', 'যোগাযোগ:')}</strong>{' '}
+                        {extractedWebsiteIdentity.contactInformation}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {showWebsitePreview && (
+                <div className="rounded-lg border border-white/[0.08] bg-[#121614] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#D4DBD5]">
+                      {t(
+                        'Review & Edit Extracted Website Knowledge',
+                        'ইমপোর্ট করা ওয়েবসাইট নলেজ রিভিউ ও এডিট করুন'
+                      )}
+                    </span>
+                    <span className="text-[10px] font-mono text-[#707A72]">
+                      {websiteKnowledgeText.length}/10000
+                    </span>
+                  </div>
+                  <textarea
+                    rows={6}
+                    maxLength={10000}
+                    value={websiteKnowledgeText}
+                    onChange={(e) => {
+                      setWebsiteKnowledgeText(e.target.value);
+                      setWebsiteKnowledgeDirty(true);
+                    }}
+                    className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3 py-2 text-[11px] text-[#D4DBD5] leading-relaxed focus:border-cyan-400/60 focus:outline-none resize-y"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveEditedWebsiteKnowledge}
+                      disabled={savingWebsiteKnowledge || !websiteKnowledgeDirty}
+                      className="min-h-[34px] rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 px-3 py-1.5 text-[11px] font-bold text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {savingWebsiteKnowledge ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <Save size={11} />
+                      )}
+                      <span>
+                        {savingWebsiteKnowledge
+                          ? t('Saving...', 'সেভ হচ্ছে...')
+                          : t('Save Edited Website Knowledge', 'এডিট করা নলেজ সেভ করুন')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Raw Business Data Input Box */}
@@ -2570,6 +3956,17 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           )}
         </div>
       </section>
+
+      {/* Live AI Preview & Testing Section */}
+      <MirrorBotAiPreview
+        businessIdentity={liveBusinessIdentity}
+        aiPersonality={aiPersonality}
+        workPoints={activeWorkPoints}
+        knowledgeText={knowledgeText}
+        knowledgeItems={knowledgeItems}
+        websiteUrl={importedWebsiteUrl || liveBusinessIdentity.websiteUrl}
+        websiteKnowledgeText={websiteKnowledgeText}
+      />
 
       {/* Auto-Reply System & Live Recent Replies Activity */}
       {(() => {

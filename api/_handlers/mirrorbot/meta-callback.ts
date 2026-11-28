@@ -5,6 +5,7 @@ import {
   getGraphApiVersion,
   getWorkspaceByUid,
   recordDiagnosticEvent,
+  sanitizeOAuthReturnPath,
   saveWorkspaceByUid,
   subscribeFacebookPageWebhook,
   toSafeWorkspace,
@@ -21,13 +22,50 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function buildSafeReturnUrl(
+  returnPath: string,
+  payload: Record<string, any>
+): string {
+  const base = sanitizeOAuthReturnPath(returnPath);
+  const qs = new URLSearchParams();
+  const channel = typeof payload.channel === 'string' ? payload.channel : '';
+  if (channel) qs.set('meta_oauth_channel', channel);
+
+  if (payload.type === 'MIRRORBOT_META_OAUTH_ERROR') {
+    qs.set('meta_oauth_status', 'error');
+    if (typeof payload.error === 'string' && payload.error.trim()) {
+      qs.set('meta_oauth_error', payload.error.trim().slice(0, 280));
+    }
+  } else if (payload.type === 'MIRRORBOT_META_OAUTH_SUCCESS') {
+    if (payload.autoConnected) {
+      qs.set('meta_oauth_status', 'connected');
+    } else if (typeof payload.sessionId === 'string' && payload.sessionId) {
+      qs.set('meta_oauth_status', 'select');
+      qs.set('meta_oauth_session', payload.sessionId);
+    } else {
+      qs.set('meta_oauth_status', 'done');
+    }
+  }
+
+  const queryStr = qs.toString();
+  return queryStr ? `${base}?${queryStr}` : base;
+}
+
 function buildPopupHtml(
   payload: Record<string, any>,
   messageText: string,
-  targetOrigin = '*'
+  targetOrigin = '*',
+  returnPath = '/mirrorbot'
 ): string {
-  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeJson = JSON.stringify(payload)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
   const safeOrigin = JSON.stringify(targetOrigin || '*').replace(/</g, '\\u003c');
+  const fallbackUrl = buildSafeReturnUrl(returnPath, payload);
+  const safeFallbackUrlJson = JSON.stringify(fallbackUrl).replace(/</g, '\\u003c');
+  const safeFallbackUrlAttr = escapeHtml(fallbackUrl);
   const safeText = escapeHtml(messageText);
   return `<!DOCTYPE html>
 <html lang="en">
@@ -37,30 +75,86 @@ function buildPopupHtml(
   <title>Mirror Bot · Account Connection</title>
   <style>
     body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0B0D0C; color: #F5F7F2; font-family: system-ui, -apple-system, sans-serif; padding: 24px; text-align: center; }
-    .card { max-width: 420px; background: #121614; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 24px; }
+    .card { max-width: 440px; background: #121614; border: 1px solid rgba(183,243,74,0.25); border-radius: 16px; padding: 24px; }
     h1 { font-size: 18px; margin: 0 0 8px; color: #B7F34A; }
-    p { font-size: 13px; color: #A1AAA2; margin: 0; line-height: 1.5; }
+    p { font-size: 13px; color: #C5CEC6; margin: 0 0 16px; line-height: 1.55; }
+    .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    .btn { display: inline-block; background: #B7F34A; color: #0B0D0C; font-weight: 700; font-size: 12px; padding: 10px 16px; border-radius: 10px; text-decoration: none; border: none; cursor: pointer; }
+    .btn-ghost { background: transparent; color: #D4DBD5; border: 1px solid rgba(255,255,255,0.16); }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Mirror Bot</h1>
-    <p>${safeText}</p>
+    <p id="status-msg">${safeText}</p>
+    <div class="actions">
+      <button type="button" id="close-btn" class="btn" onclick="window.close();">Return to Dashboard</button>
+      <a href="${safeFallbackUrlAttr}" class="btn btn-ghost">Open Mirror Bot</a>
+    </div>
   </div>
   <script>
     (function () {
       var data = ${safeJson};
       var origin = ${safeOrigin};
+      var fallbackUrl = ${safeFallbackUrlJson};
+      var deliveredToParent = false;
+
+      // 1. Direct opener postMessage (works when browser preserves window.opener)
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(data, origin);
-          setTimeout(function () { window.close(); }, 350);
-          return;
+          deliveredToParent = true;
         }
       } catch (e) {}
+
+      // 2. Same-origin localStorage handoff (works even when Meta COOP severs window.opener)
+      try {
+        window.localStorage.setItem(
+          'mirrorbot_meta_oauth_result',
+          JSON.stringify({ ts: Date.now(), data: data })
+        );
+      } catch (e) {}
+
+      // 3. BroadcastChannel handoff + parent-alive check (prevents redirecting popup into a duplicate page!)
+      var bc = null;
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          bc = new BroadcastChannel('mirrorbot_meta_oauth');
+          bc.onmessage = function (ev) {
+            if (ev && ev.data && ev.data.type === 'MIRRORBOT_META_OAUTH_PONG') {
+              deliveredToParent = true;
+              try { bc.postMessage(data); } catch (e) {}
+              setTimeout(function () { try { window.close(); } catch (e) {} }, 250);
+            }
+          };
+          bc.postMessage(data);
+          bc.postMessage({ type: 'MIRRORBOT_META_OAUTH_PING' });
+        }
+      } catch (e) {}
+
+      if (deliveredToParent) {
+        setTimeout(function () {
+          try { window.close(); } catch (e) {}
+        }, 350);
+        return;
+      }
+
+      // Wait briefly for parent dashboard tab to reply via BroadcastChannel before deciding whether to close or redirect
       setTimeout(function () {
-        window.location.href = '/mirrorbot';
-      }, 1200);
+        if (bc) {
+          try { bc.close(); } catch (e) {}
+        }
+        if (deliveredToParent) {
+          try { window.close(); } catch (e) {}
+          var msgEl = document.getElementById('status-msg');
+          if (msgEl) {
+            msgEl.textContent = 'Synced with your Mirror Bot dashboard! You can close this window.';
+          }
+          return;
+        }
+        // Only redirect when no parent Mirror Bot tab responded (e.g. same-tab navigation)
+        window.location.replace(fallbackUrl);
+      }, 650);
     })();
   </script>
 </body>
@@ -234,25 +328,99 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       // Ignore if WhatsApp-only scopes were granted
     }
 
-    // 4. Fetch WhatsApp Business Accounts & phone numbers
+    // 4. Fetch WhatsApp Business Accounts & phone numbers (3-layer discovery: granular_scopes + owned + client WABAs)
+    const seenWaPhoneIds = new Set<string>();
+    const addDiscoveredWa = (entry: DiscoveredWhatsAppNumber) => {
+      if (!entry.phoneNumberId || seenWaPhoneIds.has(entry.phoneNumberId)) return;
+      seenWaPhoneIds.add(entry.phoneNumberId);
+      whatsappNumbers.push(entry);
+    };
+
+    // 4a. Discover WABA IDs explicitly granted via Facebook Login for Business / Embedded Signup granular_scopes
+    const granularWabaIds = new Set<string>();
+    try {
+      const appToken = `${appId}|${appSecret}`;
+      const dbgUrl = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
+      dbgUrl.searchParams.set('input_token', userAccessToken);
+      const dbgRes = await fetch(dbgUrl.toString(), {
+        headers: { Authorization: `Bearer ${appToken}` },
+      });
+      const dbgJson: any = await dbgRes.json().catch(() => null);
+      const granularScopes = Array.isArray(dbgJson?.data?.granular_scopes)
+        ? dbgJson.data.granular_scopes
+        : [];
+      for (const gs of granularScopes) {
+        const scopeName = String(gs?.scope || '');
+        if (
+          scopeName === 'whatsapp_business_management' ||
+          scopeName === 'whatsapp_business_messaging'
+        ) {
+          const targetIds = Array.isArray(gs?.target_ids) ? gs.target_ids : [];
+          for (const tid of targetIds) {
+            const cleanTid = String(tid || '').trim();
+            if (/^\d{5,32}$/.test(cleanTid)) granularWabaIds.add(cleanTid);
+          }
+        }
+      }
+    } catch {
+      // Best-effort granular scope lookup
+    }
+
+    for (const wabaId of granularWabaIds) {
+      try {
+        const wabaRes = await fetch(
+          `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}?fields=id,name,phone_numbers{id,display_phone_number,verified_name}`,
+          { headers: { Authorization: `Bearer ${userAccessToken}` } }
+        );
+        const wabaJson: any = await wabaRes.json().catch(() => null);
+        if (wabaRes.ok && wabaJson) {
+          const phones = Array.isArray(wabaJson?.phone_numbers?.data)
+            ? wabaJson.phone_numbers.data
+            : [];
+          for (const phone of phones) {
+            if (phone?.id) {
+              addDiscoveredWa({
+                wabaId: String(wabaJson.id || wabaId),
+                wabaName: String(wabaJson.name || 'WhatsApp Business'),
+                phoneNumberId: String(phone.id),
+                displayPhone: String(phone.display_phone_number || phone.id),
+                verifiedName: String(phone.verified_name || wabaJson.name || 'WhatsApp Business'),
+                accessToken: userAccessToken,
+              });
+            }
+          }
+        }
+      } catch {
+        // Continue to next WABA / business query
+      }
+    }
+
+    // 4b. Query owned + client WhatsApp Business Accounts under /me/businesses
+    let waGraphError = '';
     try {
       const bizRes = await fetch(
-        `https://graph.facebook.com/${graphVersion}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}&limit=20`,
+        `https://graph.facebook.com/${graphVersion}/me/businesses?fields=id,name,owned_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}&limit=20`,
         { headers: { Authorization: `Bearer ${userAccessToken}` } }
       );
       const bizJson: any = await bizRes.json().catch(() => null);
+      if (!bizRes.ok && bizJson?.error?.message) {
+        waGraphError = String(bizJson.error.message).slice(0, 200);
+      }
       if (bizRes.ok && Array.isArray(bizJson?.data)) {
         for (const biz of bizJson.data) {
-          const wabas = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
+          const ownedWabas = Array.isArray(biz?.owned_whatsapp_business_accounts?.data)
             ? biz.owned_whatsapp_business_accounts.data
             : [];
-          for (const waba of wabas) {
+          const clientWabas = Array.isArray(biz?.client_whatsapp_business_accounts?.data)
+            ? biz.client_whatsapp_business_accounts.data
+            : [];
+          for (const waba of [...ownedWabas, ...clientWabas]) {
             const phones = Array.isArray(waba?.phone_numbers?.data)
               ? waba.phone_numbers.data
               : [];
             for (const phone of phones) {
               if (phone?.id) {
-                whatsappNumbers.push({
+                addDiscoveredWa({
                   wabaId: String(waba.id || ''),
                   wabaName: String(waba.name || biz.name || 'WhatsApp Business'),
                   phoneNumberId: String(phone.id),
@@ -316,6 +484,8 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       })
     );
 
+    const returnPath = sanitizeOAuthReturnPath(stateEntry.returnPath);
+
     if (
       (stateEntry.channel === 'facebook' || stateEntry.channel === 'messenger') &&
       pages.length === 1
@@ -328,9 +498,15 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         return {
           status: 200,
           html: buildPopupHtml(
-            { type: 'MIRRORBOT_META_OAUTH_ERROR', code: 'PAGE_ALREADY_CONNECTED', error: msg },
+            {
+              type: 'MIRRORBOT_META_OAUTH_ERROR',
+              channel: stateEntry.channel,
+              code: 'PAGE_ALREADY_CONNECTED',
+              error: msg,
+            },
             msg,
-            callbackOrigin
+            callbackOrigin,
+            returnPath
           ),
         };
       }
@@ -344,9 +520,15 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         return {
           status: 200,
           html: buildPopupHtml(
-            { type: 'MIRRORBOT_META_OAUTH_ERROR', code: 'ONE_PAGE_LIMIT', error: msg },
+            {
+              type: 'MIRRORBOT_META_OAUTH_ERROR',
+              channel: stateEntry.channel,
+              code: 'ONE_PAGE_LIMIT',
+              error: msg,
+            },
             msg,
-            callbackOrigin
+            callbackOrigin,
+            returnPath
           ),
         };
       }
@@ -390,6 +572,34 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       }));
       safeWorkspace = toSafeWorkspace(updated);
       autoConnected = true;
+    } else if (stateEntry.channel === 'whatsapp' && whatsappNumbers.length === 0) {
+      await recordDiagnosticEvent(
+        {
+          stage: 'MESSAGE_PROCESSING_FAILED',
+          channel: 'whatsapp',
+          success: false,
+          detail: waGraphError
+            ? `WhatsApp OAuth returned 0 numbers: ${waGraphError}`
+            : 'WhatsApp OAuth returned 0 phone numbers (no WABA granted or linked to Meta Business account).',
+        },
+        true
+      );
+      const msg =
+        'এই মেটা অ্যাকাউন্ট থেকে কোনো WhatsApp Business Phone Number পাওয়া যায়নি। ড্যাশবোর্ডে "Phone ID ও Token দিয়ে সরাসরি কানেক্ট" ব্যবহার করে আপনার WhatsApp Phone Number ID ও Access Token যুক্ত করুন। (No WhatsApp Business phone number was returned by Meta OAuth. You can connect directly using Phone Number ID & Access Token in Mirror Bot.)';
+      return {
+        status: 200,
+        html: buildPopupHtml(
+          {
+            type: 'MIRRORBOT_META_OAUTH_ERROR',
+            channel: 'whatsapp',
+            code: 'NO_WA_NUMBERS',
+            error: msg,
+          },
+          msg,
+          callbackOrigin,
+          returnPath
+        ),
+      };
     } else if (stateEntry.channel === 'whatsapp' && whatsappNumbers.length === 1) {
       const wa = whatsappNumbers[0];
       const existingOwner = await getChannelRouteOwner('wa', wa.phoneNumberId);
@@ -399,9 +609,15 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         return {
           status: 200,
           html: buildPopupHtml(
-            { type: 'MIRRORBOT_META_OAUTH_ERROR', code: 'WA_ALREADY_CONNECTED', error: msg },
+            {
+              type: 'MIRRORBOT_META_OAUTH_ERROR',
+              channel: 'whatsapp',
+              code: 'WA_ALREADY_CONNECTED',
+              error: msg,
+            },
             msg,
-            callbackOrigin
+            callbackOrigin,
+            returnPath
           ),
         };
       }
@@ -415,16 +631,22 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         return {
           status: 200,
           html: buildPopupHtml(
-            { type: 'MIRRORBOT_META_OAUTH_ERROR', code: 'ONE_WA_LIMIT', error: msg },
+            {
+              type: 'MIRRORBOT_META_OAUTH_ERROR',
+              channel: 'whatsapp',
+              code: 'ONE_WA_LIMIT',
+              error: msg,
+            },
             msg,
-            callbackOrigin
+            callbackOrigin,
+            returnPath
           ),
         };
       }
 
-      if (wa.wabaId) {
-        await subscribeWabaWebhook(wa.wabaId, wa.accessToken);
-      }
+      const wabaSubscribed = wa.wabaId
+        ? await subscribeWabaWebhook(wa.wabaId, wa.accessToken)
+        : false;
       const nowIso = new Date().toISOString();
       const updated = await saveWorkspaceByUid(stateEntry.uid, (curr) => ({
         ...curr,
@@ -438,11 +660,21 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           accessToken: wa.accessToken,
         },
       }));
+      await recordDiagnosticEvent(
+        {
+          stage: 'WEBHOOK_VALIDATED',
+          channel: 'whatsapp',
+          pageId: wa.phoneNumberId,
+          success: true,
+          detail: `WhatsApp connected via OAuth (${wa.displayPhone || wa.phoneNumberId}; WABA webhook: ${wabaSubscribed ? 'subscribed' : 'skipped'})`,
+        },
+        true
+      );
       safeWorkspace = toSafeWorkspace(updated);
       autoConnected = true;
     }
 
-    // Send ONLY safe public metadata (zero access tokens!) to opener
+    // Send ONLY safe public metadata (zero access tokens!) to opener / dashboard
     return {
       status: 200,
       html: buildPopupHtml(
@@ -458,14 +690,20 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         autoConnected
           ? 'Connected! Live AI auto-reply is now active. Closing window...'
           : 'Login successful! Choose your account in Mirror Bot. Closing window...',
-        callbackOrigin
+        callbackOrigin,
+        returnPath
       ),
     };
   } catch (err: any) {
     const msg = err?.message || 'Unexpected error during Meta OAuth callback.';
     return {
       status: 200,
-      html: buildPopupHtml({ type: 'MIRRORBOT_META_OAUTH_ERROR', error: msg }, msg),
+      html: buildPopupHtml(
+        { type: 'MIRRORBOT_META_OAUTH_ERROR', channel: stateEntry.channel, error: msg },
+        msg,
+        '*',
+        sanitizeOAuthReturnPath(stateEntry.returnPath)
+      ),
     };
   }
 }

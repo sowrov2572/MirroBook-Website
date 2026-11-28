@@ -286,7 +286,12 @@ export interface AdminActivityLog {
 
 export type MirrorBotKnowledgeCategory = 'product' | 'faq' | 'policy' | 'offer' | 'general';
 
-export type MirrorBotKnowledgeSource = 'manual' | 'ai_structured' | 'ai_generated' | 'auto_learned';
+export type MirrorBotKnowledgeSource =
+  | 'manual'
+  | 'ai_structured'
+  | 'ai_generated'
+  | 'auto_learned'
+  | 'website_import';
 
 export interface MirrorBotKnowledgeItem {
   id: string;
@@ -295,6 +300,50 @@ export interface MirrorBotKnowledgeItem {
   content: string;
   source: MirrorBotKnowledgeSource;
   createdAt: string;
+}
+
+export type MirrorBotPersonalityPreset =
+  | 'friendly_helpful'
+  | 'professional'
+  | 'sales_expert'
+  | 'casual_conversational'
+  | 'customer_support'
+  | 'custom';
+
+export type MirrorBotReplyLength = 'short' | 'balanced' | 'detailed';
+
+export type MirrorBotLanguagePreference =
+  | 'auto_detect'
+  | 'bangla'
+  | 'english'
+  | 'banglish'
+  | 'custom';
+
+export type MirrorBotEmojiStyle = 'none' | 'minimal' | 'natural';
+
+export type MirrorBotAddressingStyle = 'formal' | 'friendly' | 'casual' | 'custom';
+
+export interface MirrorBotBusinessIdentity {
+  businessName: string;
+  businessDescription: string;
+  websiteUrl: string;
+  businessCategory: string;
+  contactInformation: string;
+  botName: string;
+  botDescription: string;
+}
+
+export interface MirrorBotAiPersonality {
+  personality: MirrorBotPersonalityPreset;
+  customPersonality: string;
+  replyLength: MirrorBotReplyLength;
+  languagePreference: MirrorBotLanguagePreference;
+  customLanguage: string;
+  emojiStyle: MirrorBotEmojiStyle;
+  greetingStyle: string;
+  customerAddressingStyle: MirrorBotAddressingStyle;
+  customAddressingStyle: string;
+  specialInstructions: string;
 }
 
 export interface MirrorBotVaultWorkspace {
@@ -314,6 +363,12 @@ export interface MirrorBotVaultWorkspace {
   knowledgeText?: string;
   knowledgeItems?: MirrorBotKnowledgeItem[];
   autoLearnKnowledge?: boolean;
+  websiteUrl?: string;
+  websiteKnowledgeText?: string;
+  websiteImportedAt?: string;
+  websitePagesCrawled?: number;
+  businessIdentity?: MirrorBotBusinessIdentity;
+  aiPersonality?: MirrorBotAiPersonality;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -659,11 +659,13 @@ export default function App() {
     botName: string;
     workPoints: string[];
     autoReplyEnabled: boolean;
+    businessIdentity?: import('./types').MirrorBotBusinessIdentity;
+    aiPersonality?: import('./types').MirrorBotAiPersonality;
   }) => {
     if (!user) throw new Error('Please sign in first.');
     await saveMirrorBotWorkspaceToVault(user.uid, updates);
 
-    // Sync business info directly to the backend live-webhook workspace for this UID
+    // Sync business identity & personality directly to the backend live-webhook workspace for this UID
     try {
       const currentUser = auth.currentUser;
       if (currentUser) {
@@ -680,6 +682,8 @@ export default function App() {
             botName: updates.botName,
             workPoints: updates.workPoints,
             autoReplyEnabled: updates.autoReplyEnabled,
+            ...(updates.businessIdentity ? { businessIdentity: updates.businessIdentity } : {}),
+            ...(updates.aiPersonality ? { aiPersonality: updates.aiPersonality } : {}),
           }),
         });
       }
@@ -687,7 +691,7 @@ export default function App() {
       // Firestore Vault write succeeded; backend will re-sync on /mirrorbot load if offline
     }
 
-    showToast('✓ Mirror Bot business info updated in Vault.');
+    showToast('✓ Mirror Bot business identity updated in Vault.');
   };
 
   const handleCustomerGoogleSignIn = async () => {

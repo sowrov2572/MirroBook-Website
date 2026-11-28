@@ -1,4 +1,13 @@
-import { processMirrorBotChat, type MirrorBotBusinessContext } from './chat.js';
+import {
+  processMirrorBotChat,
+  type MirrorBotBusinessContext,
+  type MirrorBotHistoryEntry,
+} from './chat.js';
+import {
+  buildBusinessContextFromTenantWorkspace,
+  sanitizeAiPersonality,
+  sanitizeBusinessIdentity,
+} from '../../_lib/aiPromptBuilder.js';
 import {
   appendAutoLearnedKnowledge,
   clearReplyLogsForTenant,
@@ -83,13 +92,32 @@ export async function processMetaRepliesPost(
     }
 
     const ws = await getWorkspaceByUid(caller.uid);
-    const businessName =
-      String(body?.businessName || '').trim().slice(0, 100) || ws.businessName || 'My Business';
-    const botName = String(body?.botName || '').trim().slice(0, 50) || ws.botName || 'Mirror Bot';
+    const mergedIdentity = sanitizeBusinessIdentity(
+      {
+        ...ws.businessIdentity,
+        ...(body?.businessIdentity && typeof body.businessIdentity === 'object'
+          ? body.businessIdentity
+          : {}),
+        ...(typeof body?.businessName === 'string' && body.businessName.trim()
+          ? { businessName: body.businessName.trim() }
+          : {}),
+        ...(typeof body?.botName === 'string' && body.botName.trim()
+          ? { botName: body.botName.trim() }
+          : {}),
+        ...(typeof body?.websiteUrl === 'string' ? { websiteUrl: body.websiteUrl.trim() } : {}),
+      },
+      ws.businessIdentity
+    );
+    const mergedPersonality = sanitizeAiPersonality(
+      body?.aiPersonality && typeof body.aiPersonality === 'object'
+        ? body.aiPersonality
+        : ws.aiPersonality,
+      ws.aiPersonality
+    );
+
     const workPoints = Array.isArray(body?.workPoints)
       ? body.workPoints.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 15)
       : ws.workPoints;
-
     const knowledgeText =
       typeof body?.knowledgeText === 'string'
         ? body.knowledgeText.trim().slice(0, 8000)
@@ -101,23 +129,31 @@ export async function processMetaRepliesPost(
       typeof body?.autoLearnKnowledge === 'boolean'
         ? body.autoLearnKnowledge
         : ws.autoLearnKnowledge !== false;
+    const websiteUrl =
+      typeof body?.websiteUrl === 'string'
+        ? body.websiteUrl.trim().slice(0, 300)
+        : mergedIdentity.websiteUrl || ws.websiteUrl || '';
+    const websiteKnowledgeText =
+      typeof body?.websiteKnowledgeText === 'string'
+        ? body.websiteKnowledgeText.trim().slice(0, 10000)
+        : ws.websiteKnowledgeText || '';
 
-    const business: MirrorBotBusinessContext = {
-      businessName,
-      businessCategory: ws.facebookPage.pageCategory || 'Business',
-      whatYouWorkWith:
-        workPoints.length > 0
-          ? workPoints.map((pt: string) => `• ${pt}`).join('\n')
-          : 'Products and services provided by the business.',
-      openingHours: '',
-      deliveryInfo: '',
-      codAvailable: true,
-      supportPhone: ws.whatsapp.displayPhone || '',
-      botName,
-      knowledgeText,
-      knowledgeItems,
-      autoLearnKnowledge,
-    };
+    const business = buildBusinessContextFromTenantWorkspace(
+      {
+        ...ws,
+        businessName: mergedIdentity.businessName || ws.businessName,
+        botName: mergedIdentity.botName || ws.botName,
+        workPoints,
+        knowledgeText,
+        knowledgeItems,
+        autoLearnKnowledge,
+        websiteUrl,
+        websiteKnowledgeText,
+        businessIdentity: mergedIdentity,
+        aiPersonality: mergedPersonality,
+      },
+      'web_preview'
+    ) as MirrorBotBusinessContext;
 
     const aiResult = await processMirrorBotChat(
       {
@@ -192,6 +228,115 @@ export async function processMetaRepliesPost(
         newlyLearnedItem,
         knowledgeItems: updatedKnowledgeItems,
         ...updated,
+      },
+    };
+  }
+
+  if (action === 'ai_preview') {
+    const message = String(body?.message || '').trim().slice(0, 1200);
+    if (!message) {
+      return {
+        status: 400,
+        data: { success: false, error: 'Please enter a sample customer message to preview.' },
+      };
+    }
+
+    const ws = await getWorkspaceByUid(caller.uid);
+    const mergedIdentity = sanitizeBusinessIdentity(
+      {
+        ...ws.businessIdentity,
+        ...(body?.businessIdentity && typeof body.businessIdentity === 'object'
+          ? body.businessIdentity
+          : {}),
+        ...(typeof body?.businessName === 'string' && body.businessName.trim()
+          ? { businessName: body.businessName.trim() }
+          : {}),
+        ...(typeof body?.botName === 'string' ? { botName: body.botName.trim() } : {}),
+        ...(typeof body?.websiteUrl === 'string' ? { websiteUrl: body.websiteUrl.trim() } : {}),
+      },
+      ws.businessIdentity
+    );
+    const mergedPersonality = sanitizeAiPersonality(
+      body?.aiPersonality && typeof body.aiPersonality === 'object'
+        ? body.aiPersonality
+        : ws.aiPersonality,
+      ws.aiPersonality
+    );
+
+    const workPoints = Array.isArray(body?.workPoints)
+      ? body.workPoints.map((p: unknown) => String(p || '').trim()).filter(Boolean).slice(0, 15)
+      : ws.workPoints;
+    const knowledgeText =
+      typeof body?.knowledgeText === 'string'
+        ? body.knowledgeText.trim().slice(0, 8000)
+        : ws.knowledgeText || '';
+    const knowledgeItems = Array.isArray(body?.knowledgeItems)
+      ? sanitizeKnowledgeItems(body.knowledgeItems)
+      : ws.knowledgeItems || [];
+    const websiteUrl =
+      typeof body?.websiteUrl === 'string'
+        ? body.websiteUrl.trim().slice(0, 300)
+        : mergedIdentity.websiteUrl || ws.websiteUrl || '';
+    const websiteKnowledgeText =
+      typeof body?.websiteKnowledgeText === 'string'
+        ? body.websiteKnowledgeText.trim().slice(0, 10000)
+        : ws.websiteKnowledgeText || '';
+
+    const rawHistory = Array.isArray(body?.history) ? body.history : [];
+    const history: MirrorBotHistoryEntry[] = rawHistory
+      .slice(-16)
+      .filter((entry: any) => entry && typeof entry.text === 'string' && entry.text.trim())
+      .map((entry: any) => ({
+        sender: entry.sender === 'bot' ? 'bot' : 'customer',
+        text: String(entry.text).trim().slice(0, 1200),
+      }));
+
+    // Preview mode is strictly test-only: never sends to external channels and never mutates production knowledge
+    const business = buildBusinessContextFromTenantWorkspace(
+      {
+        ...ws,
+        businessName: mergedIdentity.businessName || ws.businessName,
+        botName: mergedIdentity.botName || ws.botName,
+        workPoints,
+        knowledgeText,
+        knowledgeItems,
+        autoLearnKnowledge: false,
+        websiteUrl,
+        websiteKnowledgeText,
+        businessIdentity: mergedIdentity,
+        aiPersonality: mergedPersonality,
+      },
+      'web_preview'
+    ) as MirrorBotBusinessContext;
+
+    const aiResult = await processMirrorBotChat(
+      {
+        business,
+        message,
+        history,
+      },
+      `preview:${caller.uid}`
+    );
+
+    if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+      return {
+        status: aiResult.status,
+        data: {
+          success: false,
+          error: aiResult.data.error || 'Could not generate preview response.',
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      data: {
+        success: true,
+        isTestPreview: true,
+        replies: aiResult.data.replies,
+        orderStage: aiResult.data.orderStage,
+        needsHumanWait: aiResult.data.needsHumanWait,
+        modelUsed: aiResult.data.modelUsed,
       },
     };
   }
