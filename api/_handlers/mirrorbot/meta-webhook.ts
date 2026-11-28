@@ -564,16 +564,37 @@ export async function processMetaWebhookPost(params: {
     for (const entry of payload.entry) {
       const changes = Array.isArray(entry?.changes) ? entry.changes : [];
       for (const change of changes) {
-        const incomingPhoneId = String(
-          change?.value?.metadata?.phone_number_id || fallbackWaPhoneId || ''
-        ).trim();
-        if (!incomingPhoneId) continue;
+        // The webhook metadata identifies the BUSINESS number that received this message.
+        // Never fall back to a global token for an unknown tenant phone_number_id.
+        const incomingPhoneId = String(change?.value?.metadata?.phone_number_id || '').trim();
+        if (!incomingPhoneId) {
+          console.warn('[mirrorbot-whatsapp] Missing metadata.phone_number_id; skipping event.');
+          continue;
+        }
 
         const workspace = await resolveWorkspaceByWhatsAppPhoneId(incomingPhoneId);
+        const isConfiguredMirrorBookNumber = Boolean(
+          fallbackWaPhoneId && incomingPhoneId === fallbackWaPhoneId && fallbackWaToken
+        );
+
+        // A tenant must match the exact receiving phone_number_id. The server fallback
+        // is permitted only for MirrorBook's explicitly configured number.
+        if (!workspace && !isConfiguredMirrorBookNumber) {
+          console.warn('[mirrorbot-whatsapp] No tenant owns incoming business number; skipping:', {
+            phoneNumberId: incomingPhoneId,
+          });
+          continue;
+        }
         if (workspace && (!workspace.autoReplyEnabled || !workspace.whatsapp.connected)) continue;
 
-        const waToken = workspace?.whatsapp.accessToken || fallbackWaToken;
-        if (!waToken) continue;
+        const waToken = workspace?.whatsapp.accessToken ||
+          (isConfiguredMirrorBookNumber ? fallbackWaToken : '');
+        if (!waToken) {
+          console.error('[mirrorbot-whatsapp] Missing access token for receiving business number:', {
+            phoneNumberId: incomingPhoneId,
+          });
+          continue;
+        }
 
         const business: MirrorBotBusinessContext = workspace
           ? buildBusinessContextFromWorkspace(workspace)
@@ -605,6 +626,22 @@ export async function processMetaWebhookPost(params: {
 
           if (!textBody && !image) continue;
 
+          // Deduplicate Meta webhook retries using the incoming WhatsApp message ID.
+          // Scope the key by the receiving business number to keep tenants isolated.
+          const waMessageId = String(msg?.id || '').trim();
+          if (waMessageId) {
+            const claimed = await claimWebhookEvent(
+              `whatsapp:${incomingPhoneId}:${waMessageId}`,
+              { channel: 'whatsapp', pageId: incomingPhoneId }
+            );
+            if (!claimed) {
+              console.log('[mirrorbot-whatsapp] Skipping duplicate message event:', {
+                phoneNumberId: incomingPhoneId,
+              });
+              continue;
+            }
+          }
+
           const aiResult = await processMirrorBotChat(
             {
               business,
@@ -617,9 +654,17 @@ export async function processMetaWebhookPost(params: {
           if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
             let delivered = false;
             for (const replyText of aiResult.data.replies) {
-              const sent = await sendWhatsAppReply(String(from), replyText, waToken, incomingPhoneId);
+              const cleanReply = String(replyText || '').trim();
+              if (!cleanReply) continue;
+              const sent = await sendWhatsAppReply(String(from), cleanReply, waToken, incomingPhoneId);
               delivered = delivered || sent;
-              if (!sent) deliveryFailed += 1;
+              if (!sent) {
+                deliveryFailed += 1;
+                console.error('[mirrorbot-whatsapp] Failed to send reply:', {
+                  phoneNumberId: incomingPhoneId,
+                  customer: String(from).slice(0, 24),
+                });
+              }
             }
             if (delivered) handled += 1;
           }
