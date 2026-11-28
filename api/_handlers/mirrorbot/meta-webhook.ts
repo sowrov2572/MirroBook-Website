@@ -188,10 +188,14 @@ const MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS = [
 function buildBusinessContextFromWorkspace(
   workspace: MirrorBotWorkspaceRecord
 ): MirrorBotBusinessContext {
-  const isMirrorBook =
-    /mirrorbook/i.test(workspace.businessName || '') ||
-    /mirrorbook/i.test(workspace.facebookPage.pageName || '') ||
-    (workspace.facebookPage.pageId && workspace.facebookPage.pageId === (process.env.META_PAGE_ID || '').trim());
+  // MirrorBook seed knowledge is only for the explicitly configured first-party Page.
+  // Other customer workspaces must use only their own saved business profile and knowledge.
+  const configuredMirrorBookPageId = (process.env.META_PAGE_ID || '').trim();
+  const isMirrorBook = Boolean(
+    configuredMirrorBookPageId &&
+    workspace.facebookPage.pageId &&
+    workspace.facebookPage.pageId === configuredMirrorBookPageId
+  );
 
   const defaultWorkPoints = [
     'Graphic Design & Branding',
@@ -220,7 +224,7 @@ function buildBusinessContextFromWorkspace(
   return {
     businessName: workspace.businessName && workspace.businessName !== 'My Business'
       ? workspace.businessName
-      : isMirrorBook ? 'MirrorBook' : 'MirrorBook Business',
+      : (workspace.facebookPage.pageName || 'Your Business'),
     businessCategory: workspace.facebookPage.pageCategory || (isMirrorBook ? 'Creative Studio & Digital Solutions' : 'Business'),
     whatYouWorkWith: summary,
     openingHours: '',
@@ -408,11 +412,23 @@ export async function processMetaWebhookPost(params: {
       const workspace = await resolveWorkspaceByPageId(pageId);
       if (workspace && !workspace.autoReplyEnabled) continue;
 
-      const pageToken = workspace?.facebookPage.pageAccessToken || fallbackPageToken;
+      // The environment fallback token belongs only to MirrorBook's own configured Page.
+      // Every other Page must resolve to its own authenticated tenant workspace.
+      const isConfiguredMirrorBookPage = Boolean(
+        (process.env.META_PAGE_ID || '').trim() &&
+        pageId === (process.env.META_PAGE_ID || '').trim()
+      );
+      if (!workspace && !isConfiguredMirrorBookPage) {
+        console.warn('[mirrorbot] Ignoring Page webhook without a tenant workspace:', { pageId });
+        continue;
+      }
+
+      const pageToken = workspace?.facebookPage.pageAccessToken ||
+        (isConfiguredMirrorBookPage ? fallbackPageToken : '');
       if (!pageToken) continue;
 
-      const messengerEnabled = workspace ? workspace.messenger.connected : Boolean(fallbackPageToken);
-      const feedEnabled = workspace ? workspace.facebookPage.connected : Boolean(fallbackPageToken);
+      const messengerEnabled = workspace ? workspace.messenger.connected : isConfiguredMirrorBookPage;
+      const feedEnabled = workspace ? workspace.facebookPage.connected : isConfiguredMirrorBookPage;
       const business: MirrorBotBusinessContext = workspace
         ? buildBusinessContextFromWorkspace(workspace)
         : {
