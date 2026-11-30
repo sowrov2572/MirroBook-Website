@@ -35,6 +35,8 @@ import {
   MetaChannel,
   MirrorBotConnectionPanel,
   PendingSelection,
+  SafeFacebookPageConnection,
+  SafeWhatsAppConnection,
 } from './MirrorBotConnectionPanel';
 import { MirrorBotBusinessSetup } from './MirrorBotBusinessSetup';
 import { MirrorBotKnowledgeSetup } from './MirrorBotKnowledgeSetup';
@@ -87,6 +89,8 @@ interface SafeBackendWorkspace {
   businessIdentity?: MirrorBotBusinessIdentity;
   aiPersonality?: MirrorBotAiPersonality;
   updatedAt: string;
+  facebookPages?: SafeFacebookPageConnection[];
+  whatsappAccounts?: SafeWhatsAppConnection[];
   facebookPage: {
     connected: boolean;
     pageId: string;
@@ -162,6 +166,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [directWaWabaId, setDirectWaWabaId] = useState('');
   const [savingDirectWa, setSavingDirectWa] = useState(false);
   const [syncingEnvWa, setSyncingEnvWa] = useState(false);
+  const [resubscribingConnectionId, setResubscribingConnectionId] = useState<string | null>(null);
+  const [disconnectingConnectionId, setDisconnectingConnectionId] = useState<string | null>(null);
 
   const lastHandledOAuthSigRef = useRef<string>('');
   const lastSyncedProfileSigRef = useRef<string>('');
@@ -172,6 +178,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [editWebsiteUrl, setEditWebsiteUrl] = useState('');
   const [editBusinessCategory, setEditBusinessCategory] = useState('');
   const [editContactInformation, setEditContactInformation] = useState('');
+  const [editOwnerName, setEditOwnerName] = useState('');
+  const [editShopAddress, setEditShopAddress] = useState('');
+  const [editBusinessPhone, setEditBusinessPhone] = useState('');
+  const [editBusinessEmail, setEditBusinessEmail] = useState('');
+  const [editOpeningHours, setEditOpeningHours] = useState('');
   const [editBotName, setEditBotName] = useState('AI Assistant');
   const [editBotDescription, setEditBotDescription] = useState('');
   const [editWorkPoints, setEditWorkPoints] = useState<string[]>(['']);
@@ -250,16 +261,28 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const callbackUrl = `${currentOrigin}/api/mirrorbot/meta-callback`;
   const webhookUrl = `${currentOrigin}/api/mirrorbot/meta-webhook`;
 
-  // Channel-scoped merge prevents Facebook/Messenger updates from ever resetting WhatsApp (and vice versa)
+  // Authoritative multi-connection merge: backend Firestore connections arrays always take precedence
   const mergeBackendWorkspace = (
     incoming: SafeBackendWorkspace,
     scope: ChannelSyncScope | 'status'
   ) => {
     setBackendWorkspace((prev) => {
       if (!prev) return incoming;
+      const incomingPages = Array.isArray(incoming.facebookPages)
+        ? incoming.facebookPages
+        : prev.facebookPages || [];
+      const incomingWa = Array.isArray(incoming.whatsappAccounts)
+        ? incoming.whatsappAccounts
+        : prev.whatsappAccounts || [];
+
       if (scope === 'facebook' || scope === 'messenger') {
         return {
           ...incoming,
+          facebookPages: incomingPages,
+          whatsappAccounts:
+            Array.isArray(incoming.whatsappAccounts) && incoming.whatsappAccounts.length > 0
+              ? incoming.whatsappAccounts
+              : prev.whatsappAccounts || [],
           whatsapp:
             prev.whatsapp.connected && !incoming.whatsapp.connected
               ? prev.whatsapp
@@ -269,6 +292,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (scope === 'whatsapp') {
         return {
           ...incoming,
+          whatsappAccounts: incomingWa,
+          facebookPages:
+            Array.isArray(incoming.facebookPages) && incoming.facebookPages.length > 0
+              ? incoming.facebookPages
+              : prev.facebookPages || [],
           facebookPage:
             prev.facebookPage.connected && !incoming.facebookPage.connected
               ? prev.facebookPage
@@ -279,24 +307,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
               : incoming.messenger,
         };
       }
-      if (scope === 'status') {
-        return {
-          ...incoming,
-          facebookPage:
-            prev.facebookPage.connected && !incoming.facebookPage.connected
-              ? prev.facebookPage
-              : incoming.facebookPage,
-          messenger:
-            prev.messenger.connected && !incoming.messenger.connected
-              ? prev.messenger
-              : incoming.messenger,
-          whatsapp:
-            prev.whatsapp.connected && !incoming.whatsapp.connected
-              ? prev.whatsapp
-              : incoming.whatsapp,
-        };
-      }
-      return incoming;
+      return {
+        ...incoming,
+        facebookPages: incomingPages,
+        whatsappAccounts: incomingWa,
+      };
     });
   };
 
@@ -456,6 +471,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setEditWebsiteUrl(idn.websiteUrl || vaultWorkspace.websiteUrl || '');
       setEditBusinessCategory(idn.businessCategory || '');
       setEditContactInformation(idn.contactInformation || '');
+      setEditOwnerName(idn.ownerName || '');
+      setEditShopAddress(idn.shopAddress || '');
+      setEditBusinessPhone(idn.businessPhone || '');
+      setEditBusinessEmail(idn.businessEmail || '');
+      setEditOpeningHours(idn.openingHours || '');
       setEditBotName(idn.botName || vaultWorkspace.botName || 'AI Assistant');
       setEditBotDescription(idn.botDescription || '');
       setEditWorkPoints(
@@ -559,6 +579,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           websiteUrl: editWebsiteUrl,
           businessCategory: editBusinessCategory,
           contactInformation: editContactInformation,
+          ownerName: editOwnerName,
+          shopAddress: editShopAddress,
+          businessPhone: editBusinessPhone,
+          businessEmail: editBusinessEmail,
+          openingHours: editOpeningHours,
           botName: trimmedBot,
           botDescription: editBotDescription,
         });
@@ -718,10 +743,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         } else {
           await fetchBackendStatus();
         }
+        const warning =
+          typeof payload.subscriptionWarning === 'string' && payload.subscriptionWarning.trim()
+            ? payload.subscriptionWarning.trim()
+            : '';
         setNotice({
-          type: 'success',
-          text:
-            channel === 'whatsapp'
+          type: warning ? 'error' : 'success',
+          text: warning
+            ? warning
+            : channel === 'whatsapp'
               ? t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!')
               : t(
                   'Facebook Page & Messenger connected!',
@@ -1077,9 +1107,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       setDirectWaPhoneId('');
       setDirectWaWabaId('');
       setShowDirectWaForm(false);
+      const waWarn =
+        typeof data.subscriptionWarning === 'string' && data.subscriptionWarning.trim()
+          ? data.subscriptionWarning.trim()
+          : '';
       setNotice({
-        type: 'success',
-        text: t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
+        type: waWarn ? 'error' : 'success',
+        text: waWarn || t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1111,9 +1145,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         await persistSafeChannelMeta(data.workspace, 'whatsapp');
       }
       setShowDirectWaForm(false);
+      const envWarn =
+        typeof data.subscriptionWarning === 'string' && data.subscriptionWarning.trim()
+          ? data.subscriptionWarning.trim()
+          : '';
       setNotice({
-        type: 'success',
-        text: t('WhatsApp connected from server config!', 'সার্ভার কনফিগ থেকে হোয়াটসঅ্যাপ কানেক্ট হয়েছে!'),
+        type: envWarn ? 'error' : 'success',
+        text:
+          envWarn ||
+          t('WhatsApp connected from server config!', 'সার্ভার কনফিগ থেকে হোয়াটসঅ্যাপ কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1151,9 +1191,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         await persistSafeChannelMeta(data.workspace, 'facebook');
       }
       setPendingSelection(null);
+      const pageWarn =
+        typeof data.subscriptionWarning === 'string' && data.subscriptionWarning.trim()
+          ? data.subscriptionWarning.trim()
+          : '';
       setNotice({
-        type: 'success',
-        text: t('Facebook Page & Messenger connected!', 'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!'),
+        type: pageWarn ? 'error' : 'success',
+        text:
+          pageWarn ||
+          t('Facebook Page & Messenger connected!', 'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1192,9 +1238,13 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         await persistSafeChannelMeta(data.workspace, 'whatsapp');
       }
       setPendingSelection(null);
+      const waWarn =
+        typeof data.subscriptionWarning === 'string' && data.subscriptionWarning.trim()
+          ? data.subscriptionWarning.trim()
+          : '';
       setNotice({
-        type: 'success',
-        text: t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
+        type: waWarn ? 'error' : 'success',
+        text: waWarn || t('WhatsApp Business connected!', 'হোয়াটসঅ্যাপ বিজনেস কানেক্ট হয়েছে!'),
       });
     } catch (err: any) {
       setNotice({
@@ -1206,52 +1256,97 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  const handleDisconnect = async (channel: MetaChannel) => {
-    if (!auth.currentUser || !user?.uid) return;
+  const handleResubscribeConnection = async (connectionId: string) => {
+    if (!auth.currentUser || !user?.uid || resubscribingConnectionId) return;
+    setResubscribingConnectionId(connectionId);
     setNotice(null);
     try {
       const headers = await getBearerHeaders();
       const res = await fetch('/api/mirrorbot/meta-connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({ action: 'disconnect', channel }),
+        body: JSON.stringify({ action: 'resubscribe_connection', connectionId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.workspace) {
+        mergeBackendWorkspace(data.workspace, 'status');
+      }
+      if (!res.ok || !data?.success) {
+        setNotice({
+          type: 'error',
+          text:
+            data?.error ||
+            data?.subscriptionWarning ||
+            t('Webhook subscription retry failed.', 'ওয়েবহুক সাবস্ক্রিপশন রিট্রাই ব্যর্থ হয়েছে।'),
+        });
+      } else {
+        setNotice({
+          type: data?.subscriptionWarning ? 'error' : 'success',
+          text:
+            data?.subscriptionWarning ||
+            t('Webhook subscribed successfully!', 'ওয়েবহুক সফলভাবে সাবস্ক্রাইব হয়েছে!'),
+        });
+      }
+    } catch {
+      setNotice({
+        type: 'error',
+        text: t('Network error while retrying webhook.', 'ওয়েবহুক রিট্রাই করার সময় নেটওয়ার্ক সমস্যা হয়েছে।'),
+      });
+    } finally {
+      setResubscribingConnectionId(null);
+    }
+  };
+
+  const handleDisconnect = async (
+    channel: MetaChannel,
+    connectionId?: string,
+    externalId?: string
+  ) => {
+    if (!auth.currentUser || !user?.uid) return;
+    setDisconnectingConnectionId(connectionId || channel);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/meta-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          action: 'disconnect',
+          channel,
+          ...(connectionId ? { connectionId } : {}),
+          ...(externalId ? { externalId } : {}),
+        }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.workspace) {
+        const ws = data.workspace as SafeBackendWorkspace;
+        mergeBackendWorkspace(ws, 'status');
         if (channel === 'whatsapp') {
-          setBackendWorkspace((prev) =>
-            prev ? { ...prev, whatsapp: data.workspace.whatsapp } : data.workspace
-          );
           await syncMirrorBotChannelStatusToVault(user.uid, {
-            whatsappConnected: false,
-            whatsappPhoneId: '',
-            whatsappDisplayPhone: '',
+            whatsappConnected: ws.whatsapp.connected,
+            whatsappPhoneId: ws.whatsapp.phoneNumberId || '',
+            whatsappDisplayPhone: ws.whatsapp.displayPhone || '',
           });
         } else if (channel === 'messenger') {
-          setBackendWorkspace((prev) =>
-            prev ? { ...prev, messenger: data.workspace.messenger } : data.workspace
-          );
-          await syncMirrorBotChannelStatusToVault(user.uid, { messengerConnected: false });
-        } else {
-          setBackendWorkspace((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  facebookPage: data.workspace.facebookPage,
-                  messenger: data.workspace.messenger,
-                }
-              : data.workspace
-          );
           await syncMirrorBotChannelStatusToVault(user.uid, {
-            facebookPageConnected: false,
-            facebookPageId: '',
-            facebookPageName: '',
-            messengerConnected: false,
+            messengerConnected: ws.messenger.connected,
+          });
+        } else {
+          await syncMirrorBotChannelStatusToVault(user.uid, {
+            facebookPageConnected: ws.facebookPage.connected,
+            facebookPageId: ws.facebookPage.pageId || '',
+            facebookPageName: ws.facebookPage.pageName || '',
+            messengerConnected: ws.messenger.connected,
           });
         }
         setNotice({
           type: 'success',
           text: t('Channel disconnected.', 'চ্যানেল ডিসকানেক্ট করা হয়েছে।'),
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: data?.error || t('Could not disconnect channel.', 'চ্যানেল ডিসকানেক্ট করা যায়নি।'),
         });
       }
     } catch {
@@ -1259,6 +1354,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         type: 'error',
         text: t('Could not disconnect channel.', 'চ্যানেল ডিসকানেক্ট করা যায়নি।'),
       });
+    } finally {
+      setDisconnectingConnectionId(null);
     }
   };
 
@@ -1345,6 +1442,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       websiteUrl: editWebsiteUrl,
       businessCategory: editBusinessCategory,
       contactInformation: editContactInformation,
+      ownerName: editOwnerName,
+      shopAddress: editShopAddress,
+      businessPhone: editBusinessPhone,
+      businessEmail: editBusinessEmail,
+      openingHours: editOpeningHours,
       botName: cleanedBot,
       botDescription: editBotDescription,
     });
@@ -1860,6 +1962,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           extractedWebsiteIdentity.businessCategory || currentIdentity.businessCategory,
         contactInformation:
           extractedWebsiteIdentity.contactInformation || currentIdentity.contactInformation,
+        ownerName: currentIdentity.ownerName,
+        shopAddress: currentIdentity.shopAddress,
+        businessPhone: currentIdentity.businessPhone,
+        businessEmail: currentIdentity.businessEmail,
+        openingHours: currentIdentity.openingHours,
         botName: currentIdentity.botName || 'AI Assistant',
         botDescription: currentIdentity.botDescription,
       });
@@ -2324,6 +2431,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         websiteUrl: editWebsiteUrl,
         businessCategory: editBusinessCategory,
         contactInformation: editContactInformation,
+        ownerName: editOwnerName,
+        shopAddress: editShopAddress,
+        businessPhone: editBusinessPhone,
+        businessEmail: editBusinessEmail,
+        openingHours: editOpeningHours,
         botName: editBotName || 'AI Assistant',
         botDescription: editBotDescription,
       })
@@ -2339,26 +2451,50 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const autoReplyEnabled =
     vaultWorkspace?.autoReplyEnabled ?? backendWorkspace?.autoReplyEnabled ?? true;
 
-  const fbConnected = Boolean(
-    backendWorkspace?.facebookPage.connected || vaultWorkspace?.facebookPageConnected
+  const connectedFacebookPages = (backendWorkspace?.facebookPages || []).filter(
+    (p) => p.status !== 'disconnected'
   );
-  const fbLabel =
+  const connectedWhatsAppAccounts = (backendWorkspace?.whatsappAccounts || []).filter(
+    (w) => w.status !== 'disconnected'
+  );
+
+  const fbConnected = Boolean(
+    connectedFacebookPages.length > 0 ||
+      backendWorkspace?.facebookPage.connected ||
+      vaultWorkspace?.facebookPageConnected
+  );
+  const baseFbLabel =
+    connectedFacebookPages[0]?.pageName ||
     backendWorkspace?.facebookPage.pageName ||
     vaultWorkspace?.facebookPageName ||
     t('Facebook Page', 'ফেসবুক পেজ');
+  const fbLabel =
+    connectedFacebookPages.length > 1
+      ? `${baseFbLabel} (+${connectedFacebookPages.length - 1})`
+      : baseFbLabel;
 
   const msgConnected = Boolean(
-    backendWorkspace?.messenger.connected || vaultWorkspace?.messengerConnected
+    connectedFacebookPages.some((p) => p.messengerEnabled && p.webhookSubscribed) ||
+      backendWorkspace?.messenger.connected ||
+      vaultWorkspace?.messengerConnected
   );
 
   const waConnected = Boolean(
-    backendWorkspace?.whatsapp.connected || vaultWorkspace?.whatsappConnected
+    connectedWhatsAppAccounts.length > 0 ||
+      backendWorkspace?.whatsapp.connected ||
+      vaultWorkspace?.whatsappConnected
   );
-  const waLabel =
+  const baseWaLabel =
+    connectedWhatsAppAccounts[0]?.displayPhone ||
+    connectedWhatsAppAccounts[0]?.verifiedName ||
     backendWorkspace?.whatsapp.displayPhone ||
     backendWorkspace?.whatsapp.verifiedName ||
     vaultWorkspace?.whatsappDisplayPhone ||
     t('WhatsApp', 'হোয়াটসঅ্যাপ');
+  const waLabel =
+    connectedWhatsAppAccounts.length > 1
+      ? `${baseWaLabel} (+${connectedWhatsAppAccounts.length - 1})`
+      : baseWaLabel;
 
   const hasConnectedChannel = fbConnected || msgConnected || waConnected;
 
@@ -2475,12 +2611,17 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           msgConnected={msgConnected}
           waConnected={waConnected}
           waLabel={waLabel}
+          facebookPages={connectedFacebookPages}
+          whatsappAccounts={connectedWhatsAppAccounts}
           loadingStatus={loadingStatus}
           connectingChannel={connectingChannel}
+          resubscribingConnectionId={resubscribingConnectionId}
+          disconnectingConnectionId={disconnectingConnectionId}
           pendingSelection={pendingSelection}
           onCancelSelection={() => setPendingSelection(null)}
           onConnectChannel={handleConnectChannel}
           onDisconnect={handleDisconnect}
+          onResubscribeConnection={handleResubscribeConnection}
           onSelectPage={handleSelectPage}
           onSelectWhatsApp={handleSelectWhatsApp}
           showDirectWaForm={showDirectWaForm}
@@ -2516,6 +2657,31 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
               setEditBotName(v);
               setBusinessDirty(true);
               setBotNameSyncState('idle');
+            }}
+            ownerName={editOwnerName}
+            onChangeOwnerName={(v) => {
+              setEditOwnerName(v);
+              setBusinessDirty(true);
+            }}
+            businessPhone={editBusinessPhone}
+            onChangeBusinessPhone={(v) => {
+              setEditBusinessPhone(v);
+              setBusinessDirty(true);
+            }}
+            shopAddress={editShopAddress}
+            onChangeShopAddress={(v) => {
+              setEditShopAddress(v);
+              setBusinessDirty(true);
+            }}
+            businessEmail={editBusinessEmail}
+            onChangeBusinessEmail={(v) => {
+              setEditBusinessEmail(v);
+              setBusinessDirty(true);
+            }}
+            openingHours={editOpeningHours}
+            onChangeOpeningHours={(v) => {
+              setEditOpeningHours(v);
+              setBusinessDirty(true);
             }}
             websiteUrl={editWebsiteUrl}
             onChangeWebsiteUrl={(v) => {

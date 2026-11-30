@@ -467,6 +467,7 @@ function apiDevServerPlugin(): Plugin {
           const params = new URLSearchParams(queryStr || '');
           const result = await processMetaOAuthUrl({
             channel: params.get('channel'),
+            returnPath: params.get('returnPath'),
             requestOrigin: originHeader,
             authorizationHeader: authHeader,
           });

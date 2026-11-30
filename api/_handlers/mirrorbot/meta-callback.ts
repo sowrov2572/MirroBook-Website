@@ -1,14 +1,16 @@
 import {
+  ChannelOwnershipConflictError,
+  PersistenceUnavailableError,
   consumeOAuthState,
   createOAuthSession,
   getChannelRouteOwner,
   getGraphApiVersion,
-  getWorkspaceByUid,
   recordDiagnosticEvent,
   sanitizeOAuthReturnPath,
-  saveWorkspaceByUid,
   subscribeFacebookPageWebhook,
+  subscribeWhatsAppWabaWebhook,
   toSafeWorkspace,
+  upsertChannelConnection,
   type DiscoveredFacebookPage,
   type DiscoveredWhatsAppNumber,
 } from '../../_lib/metaStore.js';
@@ -41,7 +43,10 @@ function buildSafeReturnUrl(
     }
   } else if (payload.type === 'MIRRORBOT_META_OAUTH_SUCCESS') {
     if (payload.autoConnected) {
-      qs.set('meta_oauth_status', 'connected');
+      qs.set('meta_oauth_status', payload.subscriptionWarning ? 'connected_warning' : 'connected');
+      if (typeof payload.subscriptionWarning === 'string' && payload.subscriptionWarning.trim()) {
+        qs.set('meta_oauth_warning', payload.subscriptionWarning.trim().slice(0, 240));
+      }
     } else if (typeof payload.sessionId === 'string' && payload.sessionId) {
       qs.set('meta_oauth_status', 'select');
       qs.set('meta_oauth_session', payload.sessionId);
@@ -102,7 +107,6 @@ function buildPopupHtml(
       var fallbackUrl = ${safeFallbackUrlJson};
       var deliveredToParent = false;
 
-      // 1. Direct opener postMessage (works when browser preserves window.opener)
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(data, origin);
@@ -110,7 +114,6 @@ function buildPopupHtml(
         }
       } catch (e) {}
 
-      // 2. Same-origin localStorage handoff (works even when Meta COOP severs window.opener)
       try {
         window.localStorage.setItem(
           'mirrorbot_meta_oauth_result',
@@ -118,7 +121,6 @@ function buildPopupHtml(
         );
       } catch (e) {}
 
-      // 3. BroadcastChannel handoff + parent-alive check (prevents redirecting popup into a duplicate page!)
       var bc = null;
       try {
         if (typeof BroadcastChannel !== 'undefined') {
@@ -142,7 +144,6 @@ function buildPopupHtml(
         return;
       }
 
-      // Wait briefly for parent dashboard tab to reply via BroadcastChannel before deciding whether to close or redirect
       setTimeout(function () {
         if (bc) {
           try { bc.close(); } catch (e) {}
@@ -155,7 +156,6 @@ function buildPopupHtml(
           }
           return;
         }
-        // Only redirect when no parent Mirror Bot tab responded (e.g. same-tab navigation)
         window.location.replace(fallbackUrl);
       }, 650);
     })();
@@ -164,21 +164,34 @@ function buildPopupHtml(
 </html>`;
 }
 
-async function subscribeWabaWebhook(wabaId: string, accessToken: string): Promise<boolean> {
-  const version = getGraphApiVersion();
+async function inspectTokenMetadata(
+  inputToken: string,
+  appId: string,
+  appSecret: string,
+  graphVersion: string
+): Promise<{ expiresAt?: string; grantedScopes?: string[] }> {
+  if (!inputToken || !appId || !appSecret) return {};
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/subscribed_apps`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      }
-    );
-    return res.ok;
+    const url = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
+    url.searchParams.set('input_token', inputToken);
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+    });
+    const json: any = await res.json().catch(() => null);
+    const data = json?.data;
+    if (!res.ok || !data) return {};
+    const expiresAt =
+      typeof data.expires_at === 'number'
+        ? data.expires_at === 0
+          ? 'never'
+          : new Date(data.expires_at * 1000).toISOString()
+        : undefined;
+    const grantedScopes = Array.isArray(data.scopes)
+      ? data.scopes.map((s: unknown) => String(s)).filter(Boolean)
+      : undefined;
+    return { expiresAt, grantedScopes };
   } catch {
-    return false;
+    return {};
   }
 }
 
@@ -259,6 +272,14 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
     };
   }
 
+  let callbackOrigin = '*';
+  try {
+    callbackOrigin = new URL(stateEntry.redirectUri).origin;
+  } catch {
+    callbackOrigin = '*';
+  }
+  const returnPath = sanitizeOAuthReturnPath(stateEntry.returnPath);
+
   try {
     const graphVersion = getGraphApiVersion();
     // 1. Exchange authorization code via POST body (client_secret never in URL)
@@ -278,13 +299,18 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       const msg = tokenData?.error?.message || 'Could not exchange Facebook login code.';
       return {
         status: 200,
-        html: buildPopupHtml({ type: 'MIRRORBOT_META_OAUTH_ERROR', error: msg }, msg),
+        html: buildPopupHtml(
+          { type: 'MIRRORBOT_META_OAUTH_ERROR', channel: stateEntry.channel, error: msg },
+          msg,
+          callbackOrigin,
+          returnPath
+        ),
       };
     }
 
     let userAccessToken: string = String(tokenData.access_token);
 
-    // 2. Upgrade to long-lived user token (best effort)
+    // 2. Upgrade to long-lived user token (best effort; Page tokens minted from long-lived user tokens never expire)
     try {
       const longParams = new URLSearchParams({
         grant_type: 'fb_exchange_token',
@@ -306,32 +332,44 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
     }
 
     const pages: DiscoveredFacebookPage[] = [];
+    const seenPageIds = new Set<string>();
     const whatsappNumbers: DiscoveredWhatsAppNumber[] = [];
 
-    // 3. Fetch managed Facebook Pages
+    // 3. Fetch ALL managed Facebook Pages (paginated up to 3 pages / 300 pages)
     try {
-      const pagesRes = await fetch(
-        `https://graph.facebook.com/${graphVersion}/me/accounts?fields=id,name,category,access_token&limit=25`,
-        { headers: { Authorization: `Bearer ${userAccessToken}` } }
-      );
-      const pagesJson: any = await pagesRes.json().catch(() => null);
-      if (pagesRes.ok && Array.isArray(pagesJson?.data)) {
+      let nextUrl: string | null =
+        `https://graph.facebook.com/${graphVersion}/me/accounts?fields=id,name,category,access_token&limit=100`;
+      let pageBatches = 0;
+      while (nextUrl && pageBatches < 3) {
+        pageBatches += 1;
+        const pagesRes = await fetch(nextUrl, {
+          headers: { Authorization: `Bearer ${userAccessToken}` },
+        });
+        const pagesJson: any = await pagesRes.json().catch(() => null);
+        if (!pagesRes.ok || !Array.isArray(pagesJson?.data)) break;
         for (const p of pagesJson.data) {
-          if (p?.id && p?.access_token) {
+          const pid = String(p?.id || '').trim();
+          if (pid && p?.access_token && !seenPageIds.has(pid)) {
+            seenPageIds.add(pid);
             pages.push({
-              id: String(p.id),
+              id: pid,
               name: String(p.name || 'Facebook Page'),
               category: String(p.category || ''),
               accessToken: String(p.access_token),
             });
           }
         }
+        nextUrl =
+          typeof pagesJson?.paging?.next === 'string' &&
+          pagesJson.paging.next.startsWith('https://graph.facebook.com/')
+            ? pagesJson.paging.next
+            : null;
       }
     } catch {
       // Ignore if WhatsApp-only scopes were granted
     }
 
-    // 4. Fetch WhatsApp Business Accounts & phone numbers (resilient isolated queries so a single restricted edge never wipes discovery)
+    // 4. Fetch WhatsApp Business Accounts & phone numbers
     const seenWaPhoneIds = new Set<string>();
     const addDiscoveredWa = (entry: DiscoveredWhatsAppNumber) => {
       if (!entry.phoneNumberId || seenWaPhoneIds.has(entry.phoneNumberId)) return;
@@ -339,11 +377,11 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       whatsappNumbers.push(entry);
     };
 
-    const discoveredWabaMap = new Map<string, string>(); // wabaId -> label
-    const discoveredBizMap = new Map<string, string>(); // businessId -> name
+    const discoveredWabaMap = new Map<string, string>();
+    const discoveredBizMap = new Map<string, string>();
     let waGraphError = '';
 
-    // 4a. Discover WABA IDs and Business IDs explicitly granted via debug_token granular_scopes
+    // 4a. Discover WABA IDs and Business IDs via debug_token granular_scopes
     try {
       const appToken = `${appId}|${appSecret}`;
       const dbgUrl = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
@@ -381,7 +419,7 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       // Best-effort granular scope lookup
     }
 
-    // 4b. Fetch /me/businesses with flat fields first (never fails because of nested edge permissions)
+    // 4b. Fetch /me/businesses
     try {
       const bizRes = await fetch(
         `https://graph.facebook.com/${graphVersion}/me/businesses?fields=id,name&limit=25`,
@@ -400,10 +438,10 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         }
       }
     } catch {
-      // Continue with any granular business / WABA IDs
+      // Continue
     }
 
-    // 4c. For each Business ID, independently query owned and client WABAs in separate try/catch calls
+    // 4c. Query owned and client WABAs for each Business
     for (const [bizId, bizName] of discoveredBizMap.entries()) {
       for (const edge of ['owned_whatsapp_business_accounts', 'client_whatsapp_business_accounts']) {
         try {
@@ -423,12 +461,12 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
             waGraphError = String(wabaListJson.error.message).slice(0, 200);
           }
         } catch {
-          // Continue checking next edge/business
+          // Continue
         }
       }
     }
 
-    // 4d. Query phone numbers for every discovered WABA ID (with direct Phone Number ID fallback)
+    // 4d. Query phone numbers for every discovered WABA ID
     for (const [wabaId, wabaLabel] of discoveredWabaMap.entries()) {
       try {
         const phonesRes = await fetch(
@@ -452,7 +490,6 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           continue;
         }
 
-        // Fallback: if the granular target ID was a direct Phone Number ID instead of a WABA ID
         const directRes = await fetch(
           `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}?fields=id,display_phone_number,verified_name`,
           { headers: { Authorization: `Bearer ${userAccessToken}` } }
@@ -471,29 +508,22 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           waGraphError = String(phonesJson.error.message).slice(0, 200);
         }
       } catch {
-        // Continue to next WABA
+        // Continue
       }
     }
 
-    // Store tokens strictly server-side bound to this customer UID
+    // Store discovered tokens strictly server-side bound to this customer UID
     const session = await createOAuthSession({
       uid: stateEntry.uid,
       channel: stateEntry.channel,
       pages,
       whatsappNumbers,
     });
-    let callbackOrigin = '*';
-    try {
-      callbackOrigin = new URL(stateEntry.redirectUri).origin;
-    } catch {
-      callbackOrigin = '*';
-    }
 
     let autoConnected = false;
     let safeWorkspace = null;
-    const currentWorkspace = await getWorkspaceByUid(stateEntry.uid);
+    let subscriptionWarning: string | undefined;
 
-    // Check which discovered pages / WhatsApp numbers are already claimed by another Mirror Bot account
     const pagesWithStatus = await Promise.all(
       pages.map(async (p) => {
         const ownerUid = await getChannelRouteOwner('page', p.id);
@@ -522,8 +552,7 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       })
     );
 
-    const returnPath = sanitizeOAuthReturnPath(stateEntry.returnPath);
-
+    // Single discovered Facebook Page -> atomically connect (preserving any other Pages this user already connected!)
     if (
       (stateEntry.channel === 'facebook' || stateEntry.channel === 'messenger') &&
       pages.length === 1
@@ -532,7 +561,7 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       const existingOwner = await getChannelRouteOwner('page', page.id);
       if (existingOwner && existingOwner !== stateEntry.uid) {
         const msg =
-          'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। এটি দিয়ে পুনরায় কানেক্ট করা সম্ভব নয় — অনুগ্রহ করে অন্য একটি পেজ চেষ্টা করুন। (This Facebook Page is already connected to another Mirror Bot account. Please try a different page.)';
+          'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি পেজ চেষ্টা করুন। (This Facebook Page is already connected to another Mirror Bot account.)';
         return {
           status: 200,
           html: buildPopupHtml(
@@ -548,73 +577,81 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           ),
         };
       }
-      if (
-        currentWorkspace.facebookPage.connected &&
-        currentWorkspace.facebookPage.pageId &&
-        currentWorkspace.facebookPage.pageId !== page.id
-      ) {
-        const msg =
-          'একটি গুগল/মিরর বুক অ্যাকাউন্ট থেকে শুধুমাত্র ১টি ফেসবুক পেজ কানেক্ট করা যাবে। নতুন পেজ যোগ করতে আগে বর্তমান পেজটি ডিসকানেক্ট করুন। (Only 1 Facebook Page can be connected per account. Disconnect your current page first.)';
-        return {
-          status: 200,
-          html: buildPopupHtml(
-            {
-              type: 'MIRRORBOT_META_OAUTH_ERROR',
-              channel: stateEntry.channel,
-              code: 'ONE_PAGE_LIMIT',
-              error: msg,
-            },
-            msg,
-            callbackOrigin,
-            returnPath
-          ),
-        };
-      }
 
-      const subResult = await subscribeFacebookPageWebhook(page.id, page.accessToken);
-      const subscribed = subResult.subscribed;
+      const [subResult, tokenMeta] = await Promise.all([
+        subscribeFacebookPageWebhook(page.id, page.accessToken),
+        inspectTokenMetadata(page.accessToken, appId, appSecret, graphVersion),
+      ]);
+
+      const nowIso = new Date().toISOString();
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+
+      const { connection, workspace } = await upsertChannelConnection({
+        uid: stateEntry.uid,
+        channel: 'facebook_page',
+        externalId: page.id,
+        displayName: page.name,
+        category: page.category,
+        accessToken: page.accessToken,
+        status,
+        tokenExpiresAt: tokenMeta.expiresAt,
+        grantedScopes: tokenMeta.grantedScopes,
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: subResult.subscribed,
+          fields: subResult.fields,
+          messagesSubscribed: subResult.messagesSubscribed,
+          feedSubscribed: subResult.feedSubscribed,
+          checkedAt: nowIso,
+          httpStatus: subResult.httpStatus,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          errorMessage: subResult.errorMessage,
+          feedErrorMessage: subResult.feedErrorMessage,
+          fbtraceId: subResult.fbtraceId,
+        },
+        lastError: subResult.subscribed
+          ? subResult.feedSubscribed
+            ? ''
+            : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+          : subResult.errorMessage || 'Page webhook subscription failed.',
+      });
+
       await recordDiagnosticEvent(
         {
-          stage: subscribed ? 'WEBHOOK_VALIDATED' : 'MESSAGE_PROCESSING_FAILED',
+          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'REPLY_SEND_FAILED',
           channel: 'system',
+          tenantUid: stateEntry.uid,
+          connectionId: connection.connectionId,
+          externalId: page.id,
           pageId: page.id,
-          success: subscribed,
-          detail: subscribed
-            ? `Page subscribed via OAuth callback (${subResult.fields.join(', ')})`
-            : `OAuth Page subscribe failed: ${subResult.errorMessage || 'unknown'}`,
+          httpStatus: subResult.httpStatus,
+          success: subResult.subscribed,
+          detail: subResult.subscribed
+            ? `Page subscribed via OAuth (${subResult.fields.join(', ')}${subResult.feedSubscribed ? '' : '; feed NOT subscribed'})`
+            : `OAuth Page webhook subscription failed: ${subResult.errorMessage || 'unknown'}`,
           errorCode: subResult.errorCode,
           errorSubcode: subResult.errorSubcode,
           fbtraceId: subResult.fbtraceId,
         },
         true
       );
-      const nowIso = new Date().toISOString();
-      const updated = await saveWorkspaceByUid(stateEntry.uid, (curr) => ({
-        ...curr,
-        facebookPage: {
-          connected: true,
-          pageId: page.id,
-          pageName: page.name,
-          pageCategory: page.category,
-          connectedAt: nowIso,
-          webhookSubscribed: subscribed,
-          pageAccessToken: page.accessToken,
-        },
-        messenger: {
-          connected: true,
-          pageId: page.id,
-          pageName: page.name,
-          connectedAt: nowIso,
-          webhookSubscribed: subscribed,
-        },
-      }));
-      safeWorkspace = toSafeWorkspace(updated);
+
+      if (!subResult.subscribed) {
+        subscriptionWarning = `Page saved, but webhook subscription failed: ${subResult.errorMessage || 'Check Meta permissions and click Retry Webhook.'}`;
+      } else if (!subResult.feedSubscribed) {
+        subscriptionWarning = `Messenger is active, but Page comment webhook (feed) could not subscribe: ${subResult.feedErrorMessage || 'Check feed permission in Meta App.'}`;
+      }
+
+      safeWorkspace = toSafeWorkspace(workspace);
       autoConnected = true;
     } else if (stateEntry.channel === 'whatsapp' && whatsappNumbers.length === 0) {
       await recordDiagnosticEvent(
         {
-          stage: 'MESSAGE_PROCESSING_FAILED',
+          stage: 'CONNECTION_VALIDATED',
           channel: 'whatsapp',
+          tenantUid: stateEntry.uid,
           success: false,
           detail: waGraphError
             ? `WhatsApp OAuth returned 0 numbers: ${waGraphError}`
@@ -643,7 +680,7 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       const existingOwner = await getChannelRouteOwner('wa', wa.phoneNumberId);
       if (existingOwner && existingOwner !== stateEntry.uid) {
         const msg =
-          'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। এটি দিয়ে পুনরায় কানেক্ট করা সম্ভব নয় — অন্য একটি নম্বর চেষ্টা করুন। (This WhatsApp number is already connected to another Mirror Bot account. Please try another number.)';
+          'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি নম্বর চেষ্টা করুন। (This WhatsApp number is already connected to another Mirror Bot account.)';
         return {
           status: 200,
           html: buildPopupHtml(
@@ -659,60 +696,74 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           ),
         };
       }
-      if (
-        currentWorkspace.whatsapp.connected &&
-        currentWorkspace.whatsapp.phoneNumberId &&
-        currentWorkspace.whatsapp.phoneNumberId !== wa.phoneNumberId
-      ) {
-        const msg =
-          'একটি অ্যাকাউন্ট থেকে শুধুমাত্র ১টি হোয়াটসঅ্যাপ নম্বর কানেক্ট করা যাবে। নতুন নম্বর যোগ করতে আগে বর্তমান নম্বরটি ডিসকানেক্ট করুন। (Only 1 WhatsApp number can be connected per account.)';
-        return {
-          status: 200,
-          html: buildPopupHtml(
-            {
-              type: 'MIRRORBOT_META_OAUTH_ERROR',
-              channel: 'whatsapp',
-              code: 'ONE_WA_LIMIT',
-              error: msg,
-            },
-            msg,
-            callbackOrigin,
-            returnPath
-          ),
-        };
-      }
 
-      const wabaSubscribed = wa.wabaId
-        ? await subscribeWabaWebhook(wa.wabaId, wa.accessToken)
-        : false;
+      const [subResult, tokenMeta] = await Promise.all([
+        subscribeWhatsAppWabaWebhook(wa.wabaId, wa.accessToken),
+        inspectTokenMetadata(wa.accessToken, appId, appSecret, graphVersion),
+      ]);
       const nowIso = new Date().toISOString();
-      const updated = await saveWorkspaceByUid(stateEntry.uid, (curr) => ({
-        ...curr,
-        whatsapp: {
-          connected: true,
-          wabaId: wa.wabaId,
-          phoneNumberId: wa.phoneNumberId,
-          displayPhone: wa.displayPhone,
-          verifiedName: wa.verifiedName,
-          connectedAt: nowIso,
-          accessToken: wa.accessToken,
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+
+      const { connection, workspace } = await upsertChannelConnection({
+        uid: stateEntry.uid,
+        channel: 'whatsapp',
+        externalId: wa.phoneNumberId,
+        wabaId: wa.wabaId,
+        displayName: wa.verifiedName,
+        displayPhone: wa.displayPhone,
+        accessToken: wa.accessToken,
+        status,
+        tokenExpiresAt: tokenMeta.expiresAt,
+        grantedScopes: tokenMeta.grantedScopes,
+        webhookSubscription: {
+          subscribed: subResult.subscribed,
+          fields: subResult.subscribed ? ['messages'] : [],
+          checkedAt: nowIso,
+          httpStatus: subResult.httpStatus,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          errorMessage: subResult.errorMessage,
+          fbtraceId: subResult.fbtraceId,
         },
-      }));
+        lastError: subResult.subscribed
+          ? ''
+          : subResult.errorMessage || 'WABA webhook subscription failed.',
+      });
+
       await recordDiagnosticEvent(
         {
-          stage: 'WEBHOOK_VALIDATED',
+          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
           channel: 'whatsapp',
+          tenantUid: stateEntry.uid,
+          connectionId: connection.connectionId,
+          externalId: wa.phoneNumberId,
           pageId: wa.phoneNumberId,
-          success: true,
-          detail: `WhatsApp connected via OAuth (${wa.displayPhone || wa.phoneNumberId}; WABA webhook: ${wabaSubscribed ? 'subscribed' : 'skipped'})`,
+          httpStatus: subResult.httpStatus,
+          success: subResult.subscribed,
+          detail: subResult.subscribed
+            ? `WhatsApp connected & WABA subscribed (${wa.displayPhone || wa.phoneNumberId})`
+            : `WhatsApp saved, but WABA webhook subscription failed: ${subResult.errorMessage || 'unknown'}`,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          fbtraceId: subResult.fbtraceId,
         },
         true
       );
-      safeWorkspace = toSafeWorkspace(updated);
+
+      if (!subResult.subscribed) {
+        subscriptionWarning = `WhatsApp number saved, but WABA webhook subscription failed: ${subResult.errorMessage || 'Please retry webhook subscription from Channels.'}`;
+      }
+
+      safeWorkspace = toSafeWorkspace(workspace);
       autoConnected = true;
     }
 
-    // Send ONLY safe public metadata (zero access tokens!) to opener / dashboard
+    const popupMsg = autoConnected
+      ? subscriptionWarning
+        ? `Account linked with warning: ${subscriptionWarning}`
+        : 'Connected! Live AI auto-reply is now active. Closing window...'
+      : 'Login successful! Choose your account in Mirror Bot. Closing window...';
+
     return {
       status: 200,
       html: buildPopupHtml(
@@ -721,26 +772,38 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           channel: stateEntry.channel,
           sessionId: session.id,
           autoConnected,
+          subscriptionWarning,
           workspace: safeWorkspace,
           pages: pagesWithStatus,
           whatsappNumbers: whatsappWithStatus,
         },
-        autoConnected
-          ? 'Connected! Live AI auto-reply is now active. Closing window...'
-          : 'Login successful! Choose your account in Mirror Bot. Closing window...',
+        popupMsg,
         callbackOrigin,
         returnPath
       ),
     };
   } catch (err: any) {
+    const code =
+      err instanceof ChannelOwnershipConflictError
+        ? stateEntry.channel === 'whatsapp'
+          ? 'WA_ALREADY_CONNECTED'
+          : 'PAGE_ALREADY_CONNECTED'
+        : err instanceof PersistenceUnavailableError
+          ? 'PERSISTENCE_UNAVAILABLE'
+          : undefined;
     const msg = err?.message || 'Unexpected error during Meta OAuth callback.';
     return {
       status: 200,
       html: buildPopupHtml(
-        { type: 'MIRRORBOT_META_OAUTH_ERROR', channel: stateEntry.channel, error: msg },
+        {
+          type: 'MIRRORBOT_META_OAUTH_ERROR',
+          channel: stateEntry.channel,
+          code,
+          error: msg,
+        },
         msg,
-        '*',
-        sanitizeOAuthReturnPath(stateEntry.returnPath)
+        callbackOrigin,
+        returnPath
       ),
     };
   }

@@ -11,6 +11,10 @@ import {
   type MirrorBotBusinessIdentity,
   type MirrorBotPromptChannel,
 } from '../../_lib/aiPromptBuilder.js';
+import {
+  buildSmartHumanHandoffMessage,
+  retrieveRelevantKnowledge,
+} from '../../_lib/knowledgeRetriever.js';
 
 export interface MirrorBotCatalogItem {
   id?: string;
@@ -115,9 +119,14 @@ function cleanStr(val: unknown, maxLen: number): string {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
 }
 
+export interface MirrorBotChatDeps {
+  generateContent?: typeof generateMirrorBotContent;
+}
+
 export async function processMirrorBotChat(
   rawBody: unknown,
-  clientIp: string
+  clientIp: string,
+  deps?: MirrorBotChatDeps
 ): Promise<MirrorBotChatResult> {
   if (!checkMirrorBotRateLimit(`chat:${clientIp}`, 35)) {
     return {
@@ -227,13 +236,17 @@ export async function processMirrorBotChat(
   try {
     const isFastWebhook = Boolean(body.fastWebhookMode);
     const hasPriorTurns = contents.length > 1;
-    const { response, modelUsed } = await generateMirrorBotContent({
+    const retrieval = retrieveRelevantKnowledge(biz, userMessage);
+    const systemInstruction = buildUnifiedMirrorBotSystemPrompt(biz, hasPriorTurns, retrieval);
+    const callGenerateContent = deps?.generateContent || generateMirrorBotContent;
+
+    const { response, modelUsed } = await callGenerateContent({
       model: MIRRORBOT_GEMINI_MODEL,
       timeoutMs: isFastWebhook ? 11000 : 20000,
       maxAttemptsPerModel: isFastWebhook ? 1 : 2,
       contents,
       config: {
-        systemInstruction: buildUnifiedMirrorBotSystemPrompt(biz, hasPriorTurns),
+        systemInstruction,
         ...(isFastWebhook ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         responseMimeType: 'application/json',
         responseSchema: {
@@ -243,12 +256,12 @@ export async function processMirrorBotChat(
               type: Type.ARRAY,
               items: { type: Type.STRING },
               description:
-                'One or two natural human-like chat bubbles in order (use 2 bubbles when confirming buying interest and following up for phone number and address).',
+                'One or two natural, concise customer-ready chat bubbles directly answering the customer using saved business/product data (or Smart Human Handoff if info is unavailable).',
             },
             needsHumanWait: {
               type: Type.BOOLEAN,
               description:
-                'True when the agent cannot answer from the business profile/catalog and politely tells the customer to wait while checking.',
+                'True ONLY when the requested product/price/shop answer is NOT found in the saved business knowledge or needs human confirmation.',
             },
             orderStage: {
               type: Type.STRING,
@@ -305,12 +318,33 @@ export async function processMirrorBotChat(
       .trim();
     const parsed = JSON.parse(cleanedJson || '{}');
 
-    const replies: string[] = Array.isArray(parsed?.replies)
+    let replies: string[] = Array.isArray(parsed?.replies)
       ? parsed.replies
           .filter((r: unknown) => typeof r === 'string' && r.trim().length > 0)
           .slice(0, 3)
           .map((r: string) => r.trim())
       : [];
+
+    const validStages = new Set([
+      'browsing',
+      'interested',
+      'collecting_details',
+      'order_confirmed',
+      'human_handoff',
+    ]);
+    let orderStage = validStages.has(parsed.orderStage) ? parsed.orderStage : 'browsing';
+    const needsHumanWait = Boolean(parsed.needsHumanWait) || orderStage === 'human_handoff';
+
+    // Deterministic Smart Human Handoff guard:
+    // Guarantees polite language-matched apology + ONLY actually saved shop contact details (zero hallucination).
+    if (needsHumanWait) {
+      orderStage = 'human_handoff';
+      const handoffMessage = buildSmartHumanHandoffMessage(
+        retrieval.shopContactDetails,
+        retrieval.detectedLanguage
+      );
+      replies = [handoffMessage];
+    }
 
     if (replies.length === 0) {
       return {
@@ -322,15 +356,6 @@ export async function processMirrorBotChat(
       };
     }
 
-    const validStages = new Set([
-      'browsing',
-      'interested',
-      'collecting_details',
-      'order_confirmed',
-      'human_handoff',
-    ]);
-    const orderStage = validStages.has(parsed.orderStage) ? parsed.orderStage : 'browsing';
-
     const co = parsed.capturedOrder;
     const hasCapturedOrder =
       co &&
@@ -341,6 +366,7 @@ export async function processMirrorBotChat(
     const validCategories = new Set(['product', 'faq', 'policy', 'offer', 'general']);
     const skCat = cleanStr(sk?.category, 20).toLowerCase();
     const suggestedKnowledge: SuggestedKnowledgeOutput | null =
+      !needsHumanWait &&
       biz.autoLearnKnowledge !== false &&
       sk &&
       typeof sk === 'object' &&
@@ -359,7 +385,7 @@ export async function processMirrorBotChat(
       data: {
         success: true,
         replies,
-        needsHumanWait: Boolean(parsed.needsHumanWait),
+        needsHumanWait,
         orderStage,
         imageObserved: cleanStr(parsed.imageObserved, 240),
         modelUsed,

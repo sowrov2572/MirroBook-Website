@@ -8,27 +8,32 @@ import {
   type MetaChannelType,
 } from '../../_lib/metaStore.js';
 
-const CHANNEL_SCOPES: Record<MetaChannelType, string> = {
-  facebook: [
+function resolveChannelScopes(channel: MetaChannelType): string {
+  if (channel === 'whatsapp') {
+    const customWa = (process.env.META_WHATSAPP_SCOPES || '').trim();
+    if (customWa) return customWa;
+    return [
+      'whatsapp_business_management',
+      'whatsapp_business_messaging',
+      'business_management',
+    ].join(',');
+  }
+
+  const customFb = (process.env.META_FACEBOOK_SCOPES || '').trim();
+  if (customFb) return customFb;
+
+  const scopes = [
     'pages_show_list',
     'pages_messaging',
     'pages_manage_metadata',
     'pages_read_engagement',
     'business_management',
-  ].join(','),
-  messenger: [
-    'pages_show_list',
-    'pages_messaging',
-    'pages_manage_metadata',
-    'pages_read_engagement',
-    'business_management',
-  ].join(','),
-  whatsapp: [
-    'whatsapp_business_management',
-    'whatsapp_business_messaging',
-    'business_management',
-  ].join(','),
-};
+  ];
+  if ((process.env.META_ENABLE_COMMENT_SCOPES || '').trim().toLowerCase() === 'true') {
+    scopes.push('pages_manage_engagement');
+  }
+  return scopes.join(',');
+}
 
 export interface MetaOAuthUrlResult {
   status: number;
@@ -113,7 +118,7 @@ export async function processMetaOAuthUrl(params: {
     oauthParams.set('config_id', waConfigId);
     oauthParams.set('override_default_response_type', 'true');
   } else {
-    oauthParams.set('scope', CHANNEL_SCOPES[channel]);
+    oauthParams.set('scope', resolveChannelScopes(channel));
   }
 
   const graphVersion = getGraphApiVersion();

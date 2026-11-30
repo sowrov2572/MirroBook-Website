@@ -50,7 +50,7 @@ const teamMembers = [
     photoUrl: '/team/mehedi-hasan.jpg',
     width: 900,
     height: 893,
-    portfolio: '',
+    portfolio: 'https://the-mehedihasan.vercel.app/',
   },
 ];
 

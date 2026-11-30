@@ -27,19 +27,42 @@ const firebaseClientConfig = loadClientConfigFallback();
 
 export interface AdminTransactionContext {
   get(collectionPath: string, docId: string): Promise<Record<string, any> | null>;
-  set(collectionPath: string, docId: string, data: Record<string, any>): void;
+  set(collectionPath: string, docId: string, data: Record<string, any>, options?: { merge?: boolean }): void;
   update(collectionPath: string, docId: string, data: Record<string, any>): void;
+  delete(collectionPath: string, docId: string): void;
 }
 
 export interface AdminStore {
   getDoc(collectionPath: string, docId: string): Promise<Record<string, any> | null>;
-  setDoc(collectionPath: string, docId: string, data: Record<string, any>): Promise<void>;
+  setDoc(
+    collectionPath: string,
+    docId: string,
+    data: Record<string, any>,
+    options?: { merge?: boolean }
+  ): Promise<void>;
+  deleteDoc(collectionPath: string, docId: string): Promise<void>;
   listDocs(collectionPath: string, limitCount?: number): Promise<Record<string, any>[]>;
+  queryDocs(
+    collectionPath: string,
+    field: string,
+    value: any,
+    limitCount?: number
+  ): Promise<Record<string, any>[]>;
   runTransaction<T>(fn: (tx: AdminTransactionContext) => Promise<T>): Promise<T>;
 }
 
 let cachedAdminApp: App | null = null;
 let cachedAdminDb: Firestore | null = null;
+let testAdminStoreOverride: AdminStore | null = null;
+let testFirebaseUnavailable = false;
+
+export function setAdminStoreOverride(store: AdminStore | null): void {
+  testAdminStoreOverride = store;
+}
+
+export function setFirebaseAdminUnavailableForTest(unavailable: boolean): void {
+  testFirebaseUnavailable = unavailable;
+}
 
 function parseServiceAccountCandidate(candidate: string): Record<string, any> | null {
   const normalized = candidate.replace(/^\uFEFF/, '').trim();
@@ -100,10 +123,15 @@ function resolveServiceAccount(): Record<string, any> | null {
   return null;
 }
 export function isFirebaseAdminConfigured(): boolean {
+  if (testFirebaseUnavailable) return false;
+  if (testAdminStoreOverride) return true;
   return resolveServiceAccount() !== null;
 }
 
 export function getAdminFirestore(): Firestore {
+  if (testFirebaseUnavailable) {
+    throw new Error('Firebase Firestore persistence is temporarily unavailable.');
+  }
   if (cachedAdminDb) return cachedAdminDb;
 
   const serviceAccount = resolveServiceAccount();
@@ -133,11 +161,21 @@ export function getAdminFirestore(): Firestore {
     }
   }
 
-  cachedAdminDb = getFirestore(cachedAdminApp, databaseId);
+  cachedAdminDb =
+    databaseId === '(default)'
+      ? getFirestore(cachedAdminApp)
+      : getFirestore(cachedAdminApp, databaseId);
   return cachedAdminDb;
 }
 
 export function createFirebaseAdminStore(dbInstance?: Firestore): AdminStore {
+  if (testFirebaseUnavailable) {
+    throw new Error('Firebase Firestore persistence is temporarily unavailable.');
+  }
+  if (!dbInstance && testAdminStoreOverride) {
+    return testAdminStoreOverride;
+  }
+
   const db = dbInstance || getAdminFirestore();
 
   return {
@@ -145,11 +183,27 @@ export function createFirebaseAdminStore(dbInstance?: Firestore): AdminStore {
       const snap = await db.collection(collectionPath).doc(docId).get();
       return snap.exists ? (snap.data() as Record<string, any>) : null;
     },
-    async setDoc(collectionPath: string, docId: string, data: Record<string, any>) {
-      await db.collection(collectionPath).doc(docId).set(data, { merge: true });
+    async setDoc(
+      collectionPath: string,
+      docId: string,
+      data: Record<string, any>,
+      options: { merge?: boolean } = { merge: true }
+    ) {
+      await db.collection(collectionPath).doc(docId).set(data, { merge: options.merge !== false });
+    },
+    async deleteDoc(collectionPath: string, docId: string) {
+      await db.collection(collectionPath).doc(docId).delete();
     },
     async listDocs(collectionPath: string, limitCount = 100) {
       const snap = await db.collection(collectionPath).limit(limitCount).get();
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }));
+    },
+    async queryDocs(collectionPath: string, field: string, value: any, limitCount = 100) {
+      const snap = await db
+        .collection(collectionPath)
+        .where(field, '==', value)
+        .limit(limitCount)
+        .get();
       return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }));
     },
     async runTransaction<T>(fn: (tx: AdminTransactionContext) => Promise<T>): Promise<T> {
@@ -160,13 +214,22 @@ export function createFirebaseAdminStore(dbInstance?: Firestore): AdminStore {
             const snap = await firestoreTx.get(ref);
             return snap.exists ? (snap.data() as Record<string, any>) : null;
           },
-          set(collectionPath: string, docId: string, data: Record<string, any>) {
+          set(
+            collectionPath: string,
+            docId: string,
+            data: Record<string, any>,
+            options: { merge?: boolean } = { merge: true }
+          ) {
             const ref = db.collection(collectionPath).doc(docId);
-            firestoreTx.set(ref, data, { merge: true });
+            firestoreTx.set(ref, data, { merge: options.merge !== false });
           },
           update(collectionPath: string, docId: string, data: Record<string, any>) {
             const ref = db.collection(collectionPath).doc(docId);
             firestoreTx.set(ref, data, { merge: true });
+          },
+          delete(collectionPath: string, docId: string) {
+            const ref = db.collection(collectionPath).doc(docId);
+            firestoreTx.delete(ref);
           },
         };
         return fn(txCtx);
@@ -197,10 +260,18 @@ export function createInMemoryAdminStore(
       const val = store.get(`${collectionPath}/${docId}`);
       return val ? structuredClone(val) : null;
     },
-    async setDoc(collectionPath: string, docId: string, data: Record<string, any>) {
+    async setDoc(
+      collectionPath: string,
+      docId: string,
+      data: Record<string, any>,
+      options: { merge?: boolean } = { merge: true }
+    ) {
       const key = `${collectionPath}/${docId}`;
-      const existing = store.get(key) || {};
+      const existing = options.merge === false ? {} : store.get(key) || {};
       store.set(key, structuredClone({ ...existing, ...data }));
+    },
+    async deleteDoc(collectionPath: string, docId: string) {
+      store.delete(`${collectionPath}/${docId}`);
     },
     async listDocs(collectionPath: string, limitCount = 100) {
       const prefix = `${collectionPath}/`;
@@ -209,6 +280,19 @@ export function createInMemoryAdminStore(
         if (k.startsWith(prefix) && !k.slice(prefix.length).includes('/')) {
           results.push({ id: k.slice(prefix.length), ...structuredClone(v) });
           if (results.length >= limitCount) break;
+        }
+      }
+      return results;
+    },
+    async queryDocs(collectionPath: string, field: string, value: any, limitCount = 100) {
+      const prefix = `${collectionPath}/`;
+      const results: Record<string, any>[] = [];
+      for (const [k, v] of store.entries()) {
+        if (k.startsWith(prefix) && !k.slice(prefix.length).includes('/')) {
+          if (v && v[field] === value) {
+            results.push({ id: k.slice(prefix.length), ...structuredClone(v) });
+            if (results.length >= limitCount) break;
+          }
         }
       }
       return results;
@@ -222,28 +306,44 @@ export function createInMemoryAdminStore(
       await prev;
 
       try {
-        const pendingWrites: { key: string; data: Record<string, any> }[] = [];
+        const pendingOps: Array<
+          | { op: 'set'; key: string; data: Record<string, any> }
+          | { op: 'delete'; key: string }
+        > = [];
         const txCtx: AdminTransactionContext = {
           async get(collectionPath: string, docId: string) {
             const key = `${collectionPath}/${docId}`;
             const val = store.get(key);
             return val ? structuredClone(val) : null;
           },
-          set(collectionPath: string, docId: string, data: Record<string, any>) {
+          set(
+            collectionPath: string,
+            docId: string,
+            data: Record<string, any>,
+            options: { merge?: boolean } = { merge: true }
+          ) {
             const key = `${collectionPath}/${docId}`;
-            const existing = store.get(key) || {};
-            pendingWrites.push({ key, data: structuredClone({ ...existing, ...data }) });
+            const existing = options.merge === false ? {} : store.get(key) || {};
+            pendingOps.push({ op: 'set', key, data: structuredClone({ ...existing, ...data }) });
           },
           update(collectionPath: string, docId: string, data: Record<string, any>) {
             const key = `${collectionPath}/${docId}`;
             const existing = store.get(key) || {};
-            pendingWrites.push({ key, data: structuredClone({ ...existing, ...data }) });
+            pendingOps.push({ op: 'set', key, data: structuredClone({ ...existing, ...data }) });
+          },
+          delete(collectionPath: string, docId: string) {
+            const key = `${collectionPath}/${docId}`;
+            pendingOps.push({ op: 'delete', key });
           },
         };
 
         const result = await fn(txCtx);
-        for (const w of pendingWrites) {
-          store.set(w.key, w.data);
+        for (const item of pendingOps) {
+          if (item.op === 'delete') {
+            store.delete(item.key);
+          } else {
+            store.set(item.key, item.data);
+          }
         }
         return result;
       } finally {

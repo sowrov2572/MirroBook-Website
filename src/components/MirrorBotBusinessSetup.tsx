@@ -15,6 +15,16 @@ interface MirrorBotBusinessSetupProps {
   onChangeBusinessName: (v: string) => void;
   botName: string;
   onChangeBotName: (v: string) => void;
+  ownerName: string;
+  onChangeOwnerName: (v: string) => void;
+  businessPhone: string;
+  onChangeBusinessPhone: (v: string) => void;
+  shopAddress: string;
+  onChangeShopAddress: (v: string) => void;
+  businessEmail: string;
+  onChangeBusinessEmail: (v: string) => void;
+  openingHours: string;
+  onChangeOpeningHours: (v: string) => void;
   websiteUrl: string;
   onChangeWebsiteUrl: (v: string) => void;
   businessDescription: string;
@@ -42,6 +52,16 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
   onChangeBusinessName,
   botName,
   onChangeBotName,
+  ownerName,
+  onChangeOwnerName,
+  businessPhone,
+  onChangeBusinessPhone,
+  shopAddress,
+  onChangeShopAddress,
+  businessEmail,
+  onChangeBusinessEmail,
+  openingHours,
+  onChangeOpeningHours,
   websiteUrl,
   onChangeWebsiteUrl,
   businessDescription,
@@ -73,12 +93,12 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-bold text-[#F5F7F2]">
-              {t('Business Identity', 'ব্যবসার পরিচয়')}
+              {t('Business Identity & Shop Info', 'ব্যবসার পরিচয় ও দোকানের তথ্য')}
             </h2>
             <p className="text-xs text-[#9AA49C] mt-0.5 leading-relaxed">
               {t(
-                'Tell Mirror Bot who you are so replies sound like your own business.',
-                'আপনার ব্যবসা ও বটের মূল তথ্য দিন যাতে প্রতিটি রিপ্লাই আপনার ব্র্যান্ডের মতো শোনায়।'
+                'The AI uses your saved shop details to answer customer questions and share your contact info when human help is needed.',
+                'আপনার সেভ করা দোকানের তথ্য দিয়ে এআই কাস্টমারদের উত্তর দেবে এবং কোনো তথ্য জানা না থাকলে সরাসরি আপনার যোগাযোগের তথ্য শেয়ার করবে।'
               )}
             </p>
           </div>
@@ -103,7 +123,7 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
           </button>
         </div>
 
-        {/* Essential 4 Fields */}
+        {/* Core Business & Assistant Name */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label
@@ -191,7 +211,110 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
           </div>
         </div>
 
+        {/* Shop Owner & Business Phone */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label
+              htmlFor="mb-owner-name"
+              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+            >
+              {t("Shop Owner's Name", 'দোকানের মালিকের নাম')}
+            </label>
+            <input
+              id="mb-owner-name"
+              type="text"
+              maxLength={100}
+              value={ownerName}
+              onChange={(e) => onChangeOwnerName(e.target.value)}
+              placeholder={t('e.g. Md. Karim Uddin', 'যেমন: মোঃ করিম উদ্দিন')}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mb-biz-phone"
+              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+            >
+              {t('Business Phone Number', 'ব্যবসার ফোন নাম্বার')}
+            </label>
+            <input
+              id="mb-biz-phone"
+              type="tel"
+              maxLength={60}
+              value={businessPhone}
+              onChange={(e) => onChangeBusinessPhone(e.target.value)}
+              placeholder={t('e.g. 017XXXXXXXX', 'যেমন: ০১৭XXXXXXXX')}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Shop Address & Opening Hours */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label
+              htmlFor="mb-shop-address"
+              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+            >
+              {t('Shop Address / Location', 'দোকানের ঠিকানা / লোকেশন')}
+            </label>
+            <input
+              id="mb-shop-address"
+              type="text"
+              maxLength={300}
+              value={shopAddress}
+              onChange={(e) => onChangeShopAddress(e.target.value)}
+              placeholder={t(
+                'e.g. House 12, Road 4, Dhanmondi, Dhaka',
+                'যেমন: বাসা ১২, রোড ৪, ধানমন্ডি, ঢাকা'
+              )}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mb-opening-hours"
+              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+            >
+              {t('Opening Hours', 'খোলা থাকার সময়')}
+            </label>
+            <input
+              id="mb-opening-hours"
+              type="text"
+              maxLength={200}
+              value={openingHours}
+              onChange={(e) => onChangeOpeningHours(e.target.value)}
+              placeholder={t(
+                'e.g. Sat–Thu, 10:00 AM – 9:00 PM (Fri Closed)',
+                'যেমন: শনি–বৃহঃ সকাল ১০টা – রাত ৯টা (শুক্রবার বন্ধ)'
+              )}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Business Email & Website */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label
+              htmlFor="mb-biz-email"
+              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+            >
+              {t('Business Email (Optional)', 'ব্যবসার ইমেইল (ঐচ্ছিক)')}
+            </label>
+            <input
+              id="mb-biz-email"
+              type="email"
+              maxLength={160}
+              value={businessEmail}
+              onChange={(e) => onChangeBusinessEmail(e.target.value)}
+              placeholder="shop@yourbusiness.com"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+            />
+          </div>
+
           <div>
             <label
               htmlFor="mb-biz-website"
@@ -207,24 +330,6 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
               value={websiteUrl}
               onChange={(e) => onChangeWebsiteUrl(e.target.value)}
               placeholder="https://yourbusiness.com"
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="mb-biz-contact-quick"
-              className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
-            >
-              {t('Phone / Contact Info (Optional)', 'ফোন বা যোগাযোগ (ঐচ্ছিক)')}
-            </label>
-            <input
-              id="mb-biz-contact-quick"
-              type="text"
-              maxLength={300}
-              value={contactInformation}
-              onChange={(e) => onChangeContactInformation(e.target.value)}
-              placeholder={t('e.g. 017XXXXXXXX, Dhaka', 'যেমন: ০১৭XXXXXXXX, ঢাকা')}
               className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3.5 py-2.5 text-base sm:text-sm text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
             />
           </div>
@@ -260,7 +365,10 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
           >
             {showMoreDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             <span>
-              {t('More details (Category, Bot role, Key highlights)', 'আরও তথ্য (ক্যাটাগরি, বটের ভূমিকা, মূল পয়েন্ট)')}
+              {t(
+                'More details (Category, Bot role, Extra contact note, Key highlights)',
+                'আরও তথ্য (ক্যাটাগরি, বটের ভূমিকা, অতিরিক্ত যোগাযোগ, মূল পয়েন্ট)'
+              )}
             </span>
           </button>
 
@@ -296,6 +404,27 @@ export const MirrorBotBusinessSetup: React.FC<MirrorBotBusinessSetupProps> = ({
                     className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3 py-2.5 sm:py-2 text-base sm:text-xs text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mb-biz-contact-extra"
+                  className="block text-xs font-medium text-[#D4DBD5] mb-1.5"
+                >
+                  {t('Extra Contact Note (Optional)', 'অতিরিক্ত যোগাযোগের তথ্য (ঐচ্ছিক)')}
+                </label>
+                <input
+                  id="mb-biz-contact-extra"
+                  type="text"
+                  maxLength={300}
+                  value={contactInformation}
+                  onChange={(e) => onChangeContactInformation(e.target.value)}
+                  placeholder={t(
+                    'e.g. WhatsApp Hotline / Secondary Branch',
+                    'যেমন: হোয়াটসঅ্যাপ হটলাইন বা দ্বিতীয় শাখার তথ্য'
+                  )}
+                  className="w-full rounded-lg border border-white/[0.1] bg-[#0B0D0C] px-3 py-2.5 sm:py-2 text-base sm:text-xs text-[#F5F7F2] placeholder:text-[#657068] focus:border-[#B7F34A] focus:outline-none"
+                />
               </div>
 
               <div className="space-y-2">

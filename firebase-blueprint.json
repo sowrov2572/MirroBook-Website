@@ -353,6 +353,11 @@
             "websiteUrl": { "type": "string", "maxLength": 300 },
             "businessCategory": { "type": "string", "maxLength": 100 },
             "contactInformation": { "type": "string", "maxLength": 300 },
+            "ownerName": { "type": "string", "maxLength": 100 },
+            "shopAddress": { "type": "string", "maxLength": 300 },
+            "businessPhone": { "type": "string", "maxLength": 60 },
+            "businessEmail": { "type": "string", "maxLength": 160 },
+            "openingHours": { "type": "string", "maxLength": 200 },
             "botName": { "type": "string", "maxLength": 50 },
             "botDescription": { "type": "string", "maxLength": 400 }
           }
@@ -392,11 +397,39 @@
       },
       "required": ["uid", "updatedAt"]
     },
-    "MirrorBotChannelSecret": {
-      "title": "MirrorBotChannelSecret",
-      "description": "Server-only Meta OAuth Page and WhatsApp access tokens strictly inaccessible from client SDKs",
+    "MirrorBotChannelConnection": {
+      "title": "MirrorBotChannelConnection",
+      "description": "Server-only per-connection metadata for each connected Facebook Page or WhatsApp Business number across multi-tenant users (excludes raw OAuth tokens)",
       "type": "object",
       "properties": {
+        "connectionId": { "type": "string" },
+        "uid": { "type": "string" },
+        "channel": { "type": "string", "enum": ["facebook_page", "whatsapp"] },
+        "externalId": { "type": "string" },
+        "status": { "type": "string", "enum": ["connected", "subscription_failed", "error", "disconnected"] },
+        "pageName": { "type": "string" },
+        "pageCategory": { "type": "string" },
+        "messengerEnabled": { "type": "boolean" },
+        "commentsEnabled": { "type": "boolean" },
+        "wabaId": { "type": "string" },
+        "wabaName": { "type": "string" },
+        "displayPhone": { "type": "string" },
+        "verifiedName": { "type": "string" },
+        "webhookSubscription": { "type": "object" },
+        "tokenExpiresAt": { "type": "string" },
+        "grantedScopes": { "type": "array" },
+        "lastError": { "type": "string" },
+        "connectedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["connectionId", "uid", "channel", "externalId", "status", "connectedAt", "updatedAt"]
+    },
+    "MirrorBotChannelSecret": {
+      "title": "MirrorBotChannelSecret",
+      "description": "Server-only AES-256-GCM encrypted Meta OAuth Page and WhatsApp access tokens strictly inaccessible from client SDKs",
+      "type": "object",
+      "properties": {
+        "connectionId": { "type": "string" },
         "uid": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -404,10 +437,13 @@
     },
     "MirrorBotChannelRoute": {
       "title": "MirrorBotChannelRoute",
-      "description": "Server-only multi-tenant webhook routing index mapping Facebook Page IDs and WhatsApp Phone Number IDs to customer UIDs",
+      "description": "Server-only atomic multi-tenant webhook routing index mapping facebook_page:{pageId} and whatsapp:{phoneNumberId} to owning UID and connectionId",
       "type": "object",
       "properties": {
         "routeKey": { "type": "string" },
+        "connectionId": { "type": "string" },
+        "channel": { "type": "string" },
+        "externalId": { "type": "string" },
         "uid": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -415,7 +451,7 @@
     },
     "MirrorBotDiagnosticLog": {
       "title": "MirrorBotDiagnosticLog",
-      "description": "Server-only 10-stage Messenger webhook diagnostic trace buffer accessible strictly to verified studio administrators via backend API",
+      "description": "Server-only 11-stage multi-tenant Messenger/Comment/WhatsApp webhook diagnostic trace buffer accessible strictly to verified studio administrators via backend API",
       "type": "object",
       "properties": {
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -425,12 +461,13 @@
     },
     "MirrorBotWebhookDedup": {
       "title": "MirrorBotWebhookDedup",
-      "description": "Server-only cross-instance Meta webhook event deduplication lock preventing duplicate Messenger/WhatsApp replies",
+      "description": "Server-only cross-instance Meta webhook event deduplication lock preventing duplicate Messenger/Comment/WhatsApp replies",
       "type": "object",
       "properties": {
         "docId": { "type": "string" },
         "channel": { "type": "string" },
         "pageId": { "type": "string" },
+        "tenantUid": { "type": "string" },
         "status": { "type": "string" },
         "claimedAtMs": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -507,13 +544,17 @@
       "schema": "MirrorBotWorkspace",
       "description": "Per-customer Mirror Bot Vault profile and non-secret channel connection status isolated to owner UID"
     },
-    "/mirrorbot_channel_secrets/{userId}": {
+    "/mirrorbot_channel_connections/{connectionId}": {
+      "schema": "MirrorBotChannelConnection",
+      "description": "Server-only multi-connection metadata records (fb_{pageId}, wa_{phoneNumberId}) strictly inaccessible from client SDKs"
+    },
+    "/mirrorbot_channel_secrets/{secretId}": {
       "schema": "MirrorBotChannelSecret",
-      "description": "Server-only Meta OAuth tokens isolated exclusively to backend Admin SDK"
+      "description": "Server-only encrypted Meta OAuth tokens isolated exclusively to backend Admin SDK"
     },
     "/mirrorbot_channel_routes/{routeId}": {
       "schema": "MirrorBotChannelRoute",
-      "description": "Server-only webhook routing map for multi-tenant Facebook Page and WhatsApp auto-replies"
+      "description": "Server-only atomic webhook routing map for multi-tenant Facebook Page and WhatsApp auto-replies"
     },
     "/mirrorbot_reply_logs/{userId}": {
       "schema": "MirrorBotReplyLog",
@@ -521,7 +562,7 @@
     },
     "/mirrorbot_diagnostics/{docId}": {
       "schema": "MirrorBotDiagnosticLog",
-      "description": "Server-only 10-stage Messenger webhook diagnostic events strictly inaccessible from client SDKs"
+      "description": "Server-only 11-stage multi-tenant webhook diagnostic events strictly inaccessible from client SDKs"
     },
     "/mirrorbot_webhook_dedup/{docId}": {
       "schema": "MirrorBotWebhookDedup",

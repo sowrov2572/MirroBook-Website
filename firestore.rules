@@ -282,13 +282,19 @@ service cloud.firestore {
       return m is map
         && m.keys().hasOnly([
           'businessName', 'businessDescription', 'websiteUrl', 'businessCategory',
-          'contactInformation', 'botName', 'botDescription'
+          'contactInformation', 'ownerName', 'shopAddress', 'businessPhone',
+          'businessEmail', 'openingHours', 'botName', 'botDescription'
         ])
         && (!('businessName' in m) || (m.businessName is string && m.businessName.size() <= 100))
         && (!('businessDescription' in m) || (m.businessDescription is string && m.businessDescription.size() <= 1000))
         && (!('websiteUrl' in m) || (m.websiteUrl is string && m.websiteUrl.size() <= 300))
         && (!('businessCategory' in m) || (m.businessCategory is string && m.businessCategory.size() <= 100))
         && (!('contactInformation' in m) || (m.contactInformation is string && m.contactInformation.size() <= 300))
+        && (!('ownerName' in m) || (m.ownerName is string && m.ownerName.size() <= 100))
+        && (!('shopAddress' in m) || (m.shopAddress is string && m.shopAddress.size() <= 300))
+        && (!('businessPhone' in m) || (m.businessPhone is string && m.businessPhone.size() <= 60))
+        && (!('businessEmail' in m) || (m.businessEmail is string && m.businessEmail.size() <= 160))
+        && (!('openingHours' in m) || (m.openingHours is string && m.openingHours.size() <= 200))
         && (!('botName' in m) || (m.botName is string && m.botName.size() <= 50))
         && (!('botDescription' in m) || (m.botDescription is string && m.botDescription.size() <= 400));
     }
@@ -646,8 +652,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 10b. Server-Only Mirror Bot Meta OAuth Tokens, Routing & Reply Logs (Admin SDK Only — zero client access)
-    match /mirrorbot_channel_secrets/{userId} {
+    // 10b. Server-Only Mirror Bot Meta OAuth Tokens, Multi-Connection Records, Routing & Reply Logs (Admin SDK Only — zero client access)
+    match /mirrorbot_channel_connections/{connectionId} {
+      allow read, write: if false;
+    }
+
+    match /mirrorbot_channel_secrets/{secretId} {
       allow read, write: if false;
     }
 
@@ -656,6 +666,10 @@ service cloud.firestore {
     }
 
     match /mirrorbot_reply_logs/{userId} {
+      allow read, write: if false;
+    }
+
+    match /mirrorbot_reply_logs/{userId}/{document=**} {
       allow read, write: if false;
     }
 

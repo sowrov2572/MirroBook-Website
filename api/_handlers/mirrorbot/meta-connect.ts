@@ -3,39 +3,29 @@ import {
   sanitizeBusinessIdentity,
 } from '../../_lib/aiPromptBuilder.js';
 import {
+  ChannelOwnershipConflictError,
+  PersistenceUnavailableError,
+  disconnectChannelConnection,
   getChannelRouteOwner,
+  getConnectionSecretToken,
   getGraphApiVersion,
   getOAuthSession,
   getWhatsAppEnvConfig,
-  getWorkspaceByUid,
   isGmailCaller,
+  listConnectionsForUid,
   recordDiagnosticEvent,
   sanitizeKnowledgeItems,
   saveWorkspaceByUid,
   subscribeFacebookPageWebhook,
+  subscribeWhatsAppWabaWebhook,
   syncOwnerFallbackWorkspace,
   toSafeWorkspace,
-  unregisterChannelRoute,
+  updateChannelConnectionMetadata,
+  upsertChannelConnection,
   verifyCallerAuth,
 } from '../../_lib/metaStore.js';
 
 const OWNER_ADMIN_EMAIL = 'khansaheb2572@gmail.com';
-
-async function subscribeWabaWebhook(wabaId: string, accessToken: string): Promise<boolean> {
-  const version = getGraphApiVersion();
-  try {
-    const res = await fetch(
-      `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/subscribed_apps`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}` },
-      }
-    );
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
 
 async function verifyWhatsAppCredentials(
   phoneNumberId: string,
@@ -113,6 +103,36 @@ async function discoverWabaIdFromToken(accessToken: string): Promise<string> {
   return '';
 }
 
+async function inspectTokenMetadata(
+  inputToken: string
+): Promise<{ expiresAt?: string; grantedScopes?: string[] }> {
+  const appId = (process.env.META_APP_ID || '').trim();
+  const appSecret = (process.env.META_APP_SECRET || '').trim();
+  if (!inputToken || !appId || !appSecret) return {};
+  try {
+    const url = new URL(`https://graph.facebook.com/${getGraphApiVersion()}/debug_token`);
+    url.searchParams.set('input_token', inputToken);
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+    });
+    const json: any = await res.json().catch(() => null);
+    const data = json?.data;
+    if (!res.ok || !data) return {};
+    const expiresAt =
+      typeof data.expires_at === 'number'
+        ? data.expires_at === 0
+          ? 'never'
+          : new Date(data.expires_at * 1000).toISOString()
+        : undefined;
+    const grantedScopes = Array.isArray(data.scopes)
+      ? data.scopes.map((s: unknown) => String(s)).filter(Boolean)
+      : undefined;
+    return { expiresAt, grantedScopes };
+  } catch {
+    return {};
+  }
+}
+
 export async function processMetaConnect(
   body: Record<string, any>,
   authorizationHeader?: string
@@ -146,9 +166,7 @@ export async function processMetaConnect(
       body.businessIdentity && typeof body.businessIdentity === 'object'
         ? body.businessIdentity
         : {};
-    const businessName = String(
-      incomingIdentity.businessName || body.businessName || ''
-    )
+    const businessName = String(incomingIdentity.businessName || body.businessName || '')
       .trim()
       .slice(0, 100);
     const rawBotName = String(
@@ -317,7 +335,6 @@ export async function processMetaConnect(
       return { status: 404, data: { success: false, error: 'Selected Facebook Page not found.' } };
     }
 
-    // Strict uniqueness check: block if this page is already connected to another Mirror Bot account
     const existingOwner = await getChannelRouteOwner('page', page.id);
     if (existingOwner && existingOwner !== uid) {
       return {
@@ -326,78 +343,103 @@ export async function processMetaConnect(
           success: false,
           code: 'PAGE_ALREADY_CONNECTED',
           error:
-            'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। এটি দিয়ে সম্ভব নয় — অনুগ্রহ করে অন্য একটি পেজ চেষ্টা করুন। (This Facebook Page is already connected to another Mirror Bot account. Please try another page.)',
+            'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি পেজ চেষ্টা করুন। (This Facebook Page is already connected to another Mirror Bot account.)',
         },
       };
     }
 
-    // Strict 1-Page-per-account enforcement
-    const currentWs = await getWorkspaceByUid(uid);
-    if (
-      currentWs.facebookPage.connected &&
-      currentWs.facebookPage.pageId &&
-      currentWs.facebookPage.pageId !== page.id
-    ) {
+    try {
+      const [subResult, tokenMeta] = await Promise.all([
+        subscribeFacebookPageWebhook(page.id, page.accessToken),
+        inspectTokenMetadata(page.accessToken),
+      ]);
+      const nowIso = new Date().toISOString();
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+
+      const { connection, workspace } = await upsertChannelConnection({
+        uid,
+        channel: 'facebook_page',
+        externalId: page.id,
+        displayName: page.name,
+        category: page.category,
+        accessToken: page.accessToken,
+        status,
+        tokenExpiresAt: tokenMeta.expiresAt,
+        grantedScopes: tokenMeta.grantedScopes,
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: subResult.subscribed,
+          fields: subResult.fields,
+          messagesSubscribed: subResult.messagesSubscribed,
+          feedSubscribed: subResult.feedSubscribed,
+          checkedAt: nowIso,
+          httpStatus: subResult.httpStatus,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          errorMessage: subResult.errorMessage,
+          feedErrorMessage: subResult.feedErrorMessage,
+          fbtraceId: subResult.fbtraceId,
+        },
+        lastError: subResult.subscribed
+          ? subResult.feedSubscribed
+            ? ''
+            : `Page comment webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+          : subResult.errorMessage || 'Page webhook subscription failed.',
+      });
+
+      await recordDiagnosticEvent(
+        {
+          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
+          channel: 'system',
+          tenantUid: uid,
+          connectionId: connection.connectionId,
+          externalId: page.id,
+          pageId: page.id,
+          httpStatus: subResult.httpStatus,
+          success: subResult.subscribed,
+          detail: subResult.subscribed
+            ? `Page connected via connect_page (${subResult.fields.join(', ')})`
+            : `connect_page webhook subscribe failed: ${subResult.errorMessage || 'unknown'}`,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          fbtraceId: subResult.fbtraceId,
+        },
+        true
+      );
+
       return {
-        status: 409,
+        status: 200,
         data: {
-          success: false,
-          code: 'ONE_PAGE_LIMIT',
-          error:
-            'একটি অ্যাকাউন্ট থেকে শুধুমাত্র ১টি ফেসবুক পেজ কানেক্ট করে চালানো যাবে। নতুন পেজ কানেক্ট করতে আগে বর্তমান পেজটি ডিসকানেক্ট করুন। (Only 1 Facebook Page can be connected per account. Disconnect your current page first.)',
+          success: true,
+          connectionStatus: status,
+          webhookSubscribed: subResult.subscribed,
+          messagesSubscribed: subResult.messagesSubscribed,
+          feedSubscribed: subResult.feedSubscribed,
+          subscribedFields: subResult.fields,
+          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          feedError: subResult.feedSubscribed ? undefined : subResult.feedErrorMessage,
+          workspace: toSafeWorkspace(workspace),
         },
       };
+    } catch (err: any) {
+      if (err instanceof ChannelOwnershipConflictError) {
+        return {
+          status: 409,
+          data: { success: false, code: 'PAGE_ALREADY_CONNECTED', error: err.message },
+        };
+      }
+      if (err instanceof PersistenceUnavailableError) {
+        return {
+          status: 503,
+          data: { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: err.message },
+        };
+      }
+      return {
+        status: 500,
+        data: { success: false, error: err?.message || 'Failed to save Facebook Page connection.' },
+      };
     }
-
-    const subResult = await subscribeFacebookPageWebhook(page.id, page.accessToken);
-    const subscribed = subResult.subscribed;
-    await recordDiagnosticEvent(
-      {
-        stage: subscribed ? 'WEBHOOK_VALIDATED' : 'MESSAGE_PROCESSING_FAILED',
-        channel: 'system',
-        pageId: page.id,
-        success: subscribed,
-        detail: subscribed
-          ? `Page subscribed via connect_page (${subResult.fields.join(', ')})`
-          : `connect_page subscribe failed: ${subResult.errorMessage || 'unknown'}`,
-        errorCode: subResult.errorCode,
-        errorSubcode: subResult.errorSubcode,
-        fbtraceId: subResult.fbtraceId,
-      },
-      true
-    );
-    const nowIso = new Date().toISOString();
-
-    const updated = await saveWorkspaceByUid(uid, (curr) => ({
-      ...curr,
-      facebookPage: {
-        connected: true,
-        pageId: page.id,
-        pageName: page.name,
-        pageCategory: page.category,
-        connectedAt: nowIso,
-        webhookSubscribed: subscribed,
-        pageAccessToken: page.accessToken,
-      },
-      messenger: {
-        connected: true,
-        pageId: page.id,
-        pageName: page.name,
-        connectedAt: nowIso,
-        webhookSubscribed: subscribed,
-      },
-    }));
-
-    return {
-      status: 200,
-      data: {
-        success: true,
-        webhookSubscribed: subscribed,
-        subscribedFields: subResult.fields,
-        subscriptionError: subscribed ? undefined : subResult.errorMessage,
-        workspace: toSafeWorkspace(updated),
-      },
-    };
   }
 
   if (action === 'connect_whatsapp') {
@@ -419,7 +461,6 @@ export async function processMetaConnect(
       };
     }
 
-    // Strict uniqueness check: block if this WhatsApp number is already connected to another Mirror Bot account
     const existingWaOwner = await getChannelRouteOwner('wa', wa.phoneNumberId);
     if (existingWaOwner && existingWaOwner !== uid) {
       return {
@@ -428,60 +469,93 @@ export async function processMetaConnect(
           success: false,
           code: 'WA_ALREADY_CONNECTED',
           error:
-            'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। এটি দিয়ে সম্ভব নয় — অন্য একটি নম্বর চেষ্টা করুন। (This WhatsApp number is already connected to another Mirror Bot account. Please try another number.)',
+            'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি নম্বর চেষ্টা করুন। (This WhatsApp number is already connected to another Mirror Bot account.)',
         },
       };
     }
 
-    // Strict 1-WhatsApp-number-per-account enforcement
-    const currentWs = await getWorkspaceByUid(uid);
-    if (
-      currentWs.whatsapp.connected &&
-      currentWs.whatsapp.phoneNumberId &&
-      currentWs.whatsapp.phoneNumberId !== wa.phoneNumberId
-    ) {
-      return {
-        status: 409,
-        data: {
-          success: false,
-          code: 'ONE_WA_LIMIT',
-          error:
-            'একটি অ্যাকাউন্ট থেকে শুধুমাত্র ১টি হোয়াটসঅ্যাপ নম্বর কানেক্ট করা যাবে। নতুন নম্বর যোগ করতে আগে বর্তমান নম্বরটি ডিসকানেক্ট করুন। (Only 1 WhatsApp number can be connected per account. Disconnect your current number first.)',
-        },
-      };
-    }
+    try {
+      const [subResult, tokenMeta] = await Promise.all([
+        subscribeWhatsAppWabaWebhook(wa.wabaId, wa.accessToken),
+        inspectTokenMetadata(wa.accessToken),
+      ]);
+      const nowIso = new Date().toISOString();
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
 
-    const subscribed = wa.wabaId ? await subscribeWabaWebhook(wa.wabaId, wa.accessToken) : false;
-    const nowIso = new Date().toISOString();
-
-    const updated = await saveWorkspaceByUid(uid, (curr) => ({
-      ...curr,
-      whatsapp: {
-        connected: true,
-        wabaId: wa.wabaId,
-        phoneNumberId: wa.phoneNumberId,
-        displayPhone: wa.displayPhone,
-        verifiedName: wa.verifiedName,
-        connectedAt: nowIso,
-        accessToken: wa.accessToken,
-      },
-    }));
-
-    await recordDiagnosticEvent(
-      {
-        stage: 'WEBHOOK_VALIDATED',
+      const { connection, workspace } = await upsertChannelConnection({
+        uid,
         channel: 'whatsapp',
-        pageId: wa.phoneNumberId,
-        success: true,
-        detail: `WhatsApp connected via selection (${wa.displayPhone || wa.phoneNumberId})`,
-      },
-      true
-    );
+        externalId: wa.phoneNumberId,
+        wabaId: wa.wabaId,
+        displayName: wa.verifiedName,
+        displayPhone: wa.displayPhone,
+        accessToken: wa.accessToken,
+        status,
+        tokenExpiresAt: tokenMeta.expiresAt,
+        grantedScopes: tokenMeta.grantedScopes,
+        webhookSubscription: {
+          subscribed: subResult.subscribed,
+          fields: subResult.subscribed ? ['messages'] : [],
+          checkedAt: nowIso,
+          httpStatus: subResult.httpStatus,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          errorMessage: subResult.errorMessage,
+          fbtraceId: subResult.fbtraceId,
+        },
+        lastError: subResult.subscribed
+          ? ''
+          : subResult.errorMessage || 'WABA webhook subscription failed.',
+      });
 
-    return {
-      status: 200,
-      data: { success: true, webhookSubscribed: subscribed, workspace: toSafeWorkspace(updated) },
-    };
+      await recordDiagnosticEvent(
+        {
+          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
+          channel: 'whatsapp',
+          tenantUid: uid,
+          connectionId: connection.connectionId,
+          externalId: wa.phoneNumberId,
+          pageId: wa.phoneNumberId,
+          httpStatus: subResult.httpStatus,
+          success: subResult.subscribed,
+          detail: subResult.subscribed
+            ? `WhatsApp connected & WABA subscribed (${wa.displayPhone || wa.phoneNumberId})`
+            : `WhatsApp saved, but WABA subscription failed: ${subResult.errorMessage || 'unknown'}`,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          fbtraceId: subResult.fbtraceId,
+        },
+        true
+      );
+
+      return {
+        status: 200,
+        data: {
+          success: true,
+          connectionStatus: status,
+          webhookSubscribed: subResult.subscribed,
+          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          workspace: toSafeWorkspace(workspace),
+        },
+      };
+    } catch (err: any) {
+      if (err instanceof ChannelOwnershipConflictError) {
+        return {
+          status: 409,
+          data: { success: false, code: 'WA_ALREADY_CONNECTED', error: err.message },
+        };
+      }
+      if (err instanceof PersistenceUnavailableError) {
+        return {
+          status: 503,
+          data: { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: err.message },
+        };
+      }
+      return {
+        status: 500,
+        data: { success: false, error: err?.message || 'Failed to save WhatsApp connection.' },
+      };
+    }
   }
 
   if (action === 'get_session') {
@@ -591,8 +665,7 @@ export async function processMetaConnect(
         status: 400,
         data: {
           success: false,
-          error:
-            'WABA ID দিলে সেটি শুধু সংখ্যা হতে হবে। (If provided, WABA ID must be numeric.)',
+          error: 'WABA ID দিলে সেটি শুধু সংখ্যা হতে হবে। (If provided, WABA ID must be numeric.)',
         },
       };
     }
@@ -621,23 +694,6 @@ export async function processMetaConnect(
       };
     }
 
-    const currentWs = await getWorkspaceByUid(uid);
-    if (
-      currentWs.whatsapp.connected &&
-      currentWs.whatsapp.phoneNumberId &&
-      currentWs.whatsapp.phoneNumberId !== phoneNumberId
-    ) {
-      return {
-        status: 409,
-        data: {
-          success: false,
-          code: 'ONE_WA_LIMIT',
-          error:
-            'একটি অ্যাকাউন্ট থেকে শুধুমাত্র ১টি হোয়াটসঅ্যাপ নম্বর কানেক্ট করা যাবে। নতুন নম্বর যোগ করতে আগে বর্তমান নম্বরটি ডিসকানেক্ট করুন। (Only 1 WhatsApp number can be connected per account. Disconnect your current number first.)',
-        },
-      };
-    }
-
     const verification = await verifyWhatsAppCredentials(phoneNumberId, accessToken);
     if (!verification.ok) {
       return {
@@ -654,103 +710,254 @@ export async function processMetaConnect(
     if (!wabaId) {
       wabaId = await discoverWabaIdFromToken(accessToken);
     }
-    const subscribed = wabaId ? await subscribeWabaWebhook(wabaId, accessToken) : false;
-    const nowIso = new Date().toISOString();
 
-    const updated = await saveWorkspaceByUid(uid, (curr) => ({
-      ...curr,
-      whatsapp: {
-        connected: true,
-        wabaId,
-        phoneNumberId,
-        displayPhone: verification.displayPhone || phoneNumberId,
-        verifiedName: verification.verifiedName || 'WhatsApp Business',
-        connectedAt: nowIso,
-        accessToken,
-      },
-    }));
+    try {
+      const [subResult, tokenMeta] = await Promise.all([
+        subscribeWhatsAppWabaWebhook(wabaId, accessToken),
+        inspectTokenMetadata(accessToken),
+      ]);
+      const nowIso = new Date().toISOString();
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
 
-    await recordDiagnosticEvent(
-      {
-        stage: 'WEBHOOK_VALIDATED',
+      const { connection, workspace } = await upsertChannelConnection({
+        uid,
         channel: 'whatsapp',
-        pageId: phoneNumberId,
-        success: true,
-        detail: `WhatsApp connected via ${action === 'connect_whatsapp_env' ? 'server env' : 'direct Cloud API'} (${verification.displayPhone || phoneNumberId})`,
-      },
-      true
-    );
+        externalId: phoneNumberId,
+        wabaId,
+        displayName: verification.verifiedName || 'WhatsApp Business',
+        displayPhone: verification.displayPhone || phoneNumberId,
+        accessToken,
+        status,
+        tokenExpiresAt: tokenMeta.expiresAt,
+        grantedScopes: tokenMeta.grantedScopes,
+        webhookSubscription: {
+          subscribed: subResult.subscribed,
+          fields: subResult.subscribed ? ['messages'] : [],
+          checkedAt: nowIso,
+          httpStatus: subResult.httpStatus,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          errorMessage: subResult.errorMessage,
+          fbtraceId: subResult.fbtraceId,
+        },
+        lastError: subResult.subscribed
+          ? ''
+          : subResult.errorMessage || 'WABA webhook subscription failed.',
+      });
 
+      await recordDiagnosticEvent(
+        {
+          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
+          channel: 'whatsapp',
+          tenantUid: uid,
+          connectionId: connection.connectionId,
+          externalId: phoneNumberId,
+          pageId: phoneNumberId,
+          httpStatus: subResult.httpStatus,
+          success: subResult.subscribed,
+          detail: subResult.subscribed
+            ? `WhatsApp connected via ${action === 'connect_whatsapp_env' ? 'server env' : 'direct Cloud API'} (${verification.displayPhone || phoneNumberId})`
+            : `WhatsApp credentials verified, but WABA subscription failed: ${subResult.errorMessage || 'unknown'}`,
+          errorCode: subResult.errorCode,
+          errorSubcode: subResult.errorSubcode,
+          fbtraceId: subResult.fbtraceId,
+        },
+        true
+      );
+
+      return {
+        status: 200,
+        data: {
+          success: true,
+          connectionStatus: status,
+          webhookSubscribed: subResult.subscribed,
+          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          workspace: toSafeWorkspace(workspace),
+        },
+      };
+    } catch (err: any) {
+      if (err instanceof ChannelOwnershipConflictError) {
+        return {
+          status: 409,
+          data: { success: false, code: 'WA_ALREADY_CONNECTED', error: err.message },
+        };
+      }
+      if (err instanceof PersistenceUnavailableError) {
+        return {
+          status: 503,
+          data: { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: err.message },
+        };
+      }
+      return {
+        status: 500,
+        data: { success: false, error: err?.message || 'Failed to save WhatsApp connection.' },
+      };
+    }
+  }
+
+  if (action === 'resubscribe_connection') {
+    const connectionId = String(body.connectionId || '').trim();
+    if (!connectionId) {
+      return { status: 400, data: { success: false, error: 'Missing connectionId.' } };
+    }
+
+    const userConns = await listConnectionsForUid(uid);
+    const target = userConns.find((c) => c.connectionId === connectionId);
+    if (!target) {
+      return {
+        status: 404,
+        data: { success: false, error: 'Connection not found for your account.' },
+      };
+    }
+
+    const token = await getConnectionSecretToken(target.secretRef || target.connectionId);
+    if (!token) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error: 'Stored access token is missing or unreadable. Please reconnect this account.',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (target.channel === 'facebook_page') {
+      const subResult = await subscribeFacebookPageWebhook(target.externalId, token);
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const updated = await updateChannelConnectionMetadata({
+        uid,
+        connectionId: target.connectionId,
+        updates: {
+          status,
+          webhookSubscription: {
+            subscribed: subResult.subscribed,
+            fields: subResult.fields,
+            messagesSubscribed: subResult.messagesSubscribed,
+            feedSubscribed: subResult.feedSubscribed,
+            checkedAt: nowIso,
+            httpStatus: subResult.httpStatus,
+            errorCode: subResult.errorCode,
+            errorSubcode: subResult.errorSubcode,
+            errorMessage: subResult.errorMessage,
+            feedErrorMessage: subResult.feedErrorMessage,
+            fbtraceId: subResult.fbtraceId,
+          },
+          lastError: subResult.subscribed
+            ? subResult.feedSubscribed
+              ? ''
+              : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+            : subResult.errorMessage || 'Page webhook subscription failed.',
+        },
+      });
+      return {
+        status: subResult.subscribed ? 200 : 502,
+        data: {
+          success: subResult.subscribed,
+          webhookSubscribed: subResult.subscribed,
+          messagesSubscribed: subResult.messagesSubscribed,
+          feedSubscribed: subResult.feedSubscribed,
+          fields: subResult.fields,
+          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          feedError: subResult.feedSubscribed ? undefined : subResult.feedErrorMessage,
+          workspace: updated ? toSafeWorkspace(updated.workspace) : undefined,
+        },
+      };
+    } else {
+      const subResult = await subscribeWhatsAppWabaWebhook(target.wabaId || '', token);
+      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const updated = await updateChannelConnectionMetadata({
+        uid,
+        connectionId: target.connectionId,
+        updates: {
+          status,
+          webhookSubscription: {
+            subscribed: subResult.subscribed,
+            fields: subResult.subscribed ? ['messages'] : [],
+            checkedAt: nowIso,
+            httpStatus: subResult.httpStatus,
+            errorCode: subResult.errorCode,
+            errorSubcode: subResult.errorSubcode,
+            errorMessage: subResult.errorMessage,
+            fbtraceId: subResult.fbtraceId,
+          },
+          lastError: subResult.subscribed
+            ? ''
+            : subResult.errorMessage || 'WABA webhook subscription failed.',
+        },
+      });
+      return {
+        status: subResult.subscribed ? 200 : 502,
+        data: {
+          success: subResult.subscribed,
+          webhookSubscribed: subResult.subscribed,
+          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          workspace: updated ? toSafeWorkspace(updated.workspace) : undefined,
+        },
+      };
+    }
+  }
+
+  if (action === 'toggle_connection_channels') {
+    const connectionId = String(body.connectionId || '').trim();
+    if (!connectionId) {
+      return { status: 400, data: { success: false, error: 'Missing connectionId.' } };
+    }
+    const updates: { messengerEnabled?: boolean; commentsEnabled?: boolean } = {};
+    if (typeof body.messengerEnabled === 'boolean') updates.messengerEnabled = body.messengerEnabled;
+    if (typeof body.commentsEnabled === 'boolean') updates.commentsEnabled = body.commentsEnabled;
+    const updated = await updateChannelConnectionMetadata({ uid, connectionId, updates });
+    if (!updated) {
+      return { status: 404, data: { success: false, error: 'Connection not found.' } };
+    }
     return {
       status: 200,
-      data: {
-        success: true,
-        webhookSubscribed: subscribed,
-        workspace: toSafeWorkspace(updated),
-      },
+      data: { success: true, workspace: toSafeWorkspace(updated.workspace) },
     };
   }
 
   if (action === 'disconnect') {
     const channel = String(body.channel || '').trim().toLowerCase();
-    const existing = await getWorkspaceByUid(uid);
+    const connectionId = String(body.connectionId || '').trim();
+    const externalId = String(body.externalId || body.pageId || body.phoneNumberId || '').trim();
 
-    if (channel === 'whatsapp' && existing.whatsapp.phoneNumberId) {
-      await unregisterChannelRoute('wa', existing.whatsapp.phoneNumberId);
-    } else if (channel === 'facebook' && existing.facebookPage.pageId) {
-      await unregisterChannelRoute('page', existing.facebookPage.pageId);
-    }
-
-    const updated = await saveWorkspaceByUid(uid, (curr) => {
-      if (channel === 'whatsapp') {
-        return {
-          ...curr,
-          whatsapp: {
-            connected: false,
-            wabaId: '',
-            phoneNumberId: '',
-            displayPhone: '',
-            verifiedName: '',
-            connectedAt: '',
-          },
-        };
-      }
-      if (channel === 'messenger') {
-        return {
-          ...curr,
-          messenger: {
-            connected: false,
-            pageId: '',
-            pageName: '',
-            connectedAt: '',
-            webhookSubscribed: false,
-          },
-        };
+    if (channel === 'messenger' && connectionId) {
+      const updated = await updateChannelConnectionMetadata({
+        uid,
+        connectionId,
+        updates: { messengerEnabled: false },
+      });
+      if (!updated) {
+        return { status: 404, data: { success: false, error: 'Page connection not found.' } };
       }
       return {
-        ...curr,
-        facebookPage: {
-          connected: false,
-          pageId: '',
-          pageName: '',
-          pageCategory: '',
-          connectedAt: '',
-          webhookSubscribed: false,
-        },
-        messenger: {
-          connected: false,
-          pageId: '',
-          pageName: '',
-          connectedAt: '',
-          webhookSubscribed: false,
+        status: 200,
+        data: { success: true, workspace: toSafeWorkspace(updated.workspace) },
+      };
+    }
+
+    try {
+      const targetKind = channel === 'whatsapp' ? 'whatsapp' : 'facebook_page';
+      const result = await disconnectChannelConnection({
+        uid,
+        channel: targetKind,
+        externalId: externalId || undefined,
+        connectionId: connectionId || undefined,
+      });
+      return {
+        status: 200,
+        data: {
+          success: true,
+          disconnected: result.disconnected,
+          workspace: toSafeWorkspace(result.workspace),
         },
       };
-    });
-
-    return {
-      status: 200,
-      data: { success: true, workspace: toSafeWorkspace(updated) },
-    };
+    } catch (err: any) {
+      return {
+        status: err instanceof PersistenceUnavailableError ? 503 : 500,
+        data: { success: false, error: err?.message || 'Could not disconnect channel.' },
+      };
+    }
   }
 
   return { status: 400, data: { success: false, error: 'Unsupported action.' } };

@@ -2,6 +2,7 @@ import { getGeminiApiKey, MIRRORBOT_GEMINI_MODEL } from '../../_lib/gemini.js';
 import { isFirebaseAdminConfigured } from '../../_lib/firebaseAdmin.js';
 import { buildBusinessContextFromTenantWorkspace } from '../../_lib/aiPromptBuilder.js';
 import {
+  getConnectionSecretToken,
   getDiagnosticEvents,
   getGraphApiVersion,
   getMetaFallbackPageId,
@@ -9,8 +10,12 @@ import {
   getOwnerFallbackWorkspace,
   getReplyLogsForTenant,
   getWorkspaceByUid,
+  listConnectionsForUid,
+  makeConnectionId,
   recordDiagnosticEvent,
   subscribeFacebookPageWebhook,
+  subscribeWhatsAppWabaWebhook,
+  updateChannelConnectionMetadata,
   verifyCallerAuth,
 } from '../../_lib/metaStore.js';
 import { processMirrorBotChat, type MirrorBotBusinessContext } from './chat.js';
@@ -37,41 +42,6 @@ async function verifyOwnerAdmin(authorizationHeader?: string) {
   return { ok: true as const, caller };
 }
 
-async function resolveOwnerPageCredentials(adminUid: string): Promise<{
-  pageId: string;
-  pageName: string;
-  pageAccessToken: string;
-  source: 'workspace_oauth' | 'env_fallback' | 'none';
-}> {
-  const ws = await getWorkspaceByUid(adminUid);
-  if (ws.facebookPage.connected && ws.facebookPage.pageId && ws.facebookPage.pageAccessToken) {
-    return {
-      pageId: ws.facebookPage.pageId,
-      pageName: ws.facebookPage.pageName || 'Connected Page',
-      pageAccessToken: ws.facebookPage.pageAccessToken,
-      source: 'workspace_oauth',
-    };
-  }
-
-  const envToken = (process.env.META_PAGE_ACCESS_TOKEN || '').trim();
-  const envPageId = getMetaFallbackPageId() || ws.facebookPage.pageId || '';
-  if (envToken) {
-    return {
-      pageId: envPageId,
-      pageName: ws.facebookPage.pageName || 'Fallback Page',
-      pageAccessToken: envToken,
-      source: 'env_fallback',
-    };
-  }
-
-  return {
-    pageId: envPageId,
-    pageName: ws.facebookPage.pageName || '',
-    pageAccessToken: '',
-    source: 'none',
-  };
-}
-
 async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -83,11 +53,233 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeout
     return {
       ok: false,
       status: 0,
-      json: { error: { message: err?.name === 'AbortError' ? 'Request timed out' : err?.message || 'Network error' } },
+      json: {
+        error: {
+          message:
+            err?.name === 'AbortError' ? 'Request timed out' : err?.message || 'Network error',
+        },
+      },
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function inspectSingleFacebookPage(params: {
+  connectionId: string;
+  pageId: string;
+  pageName: string;
+  pageAccessToken: string;
+  source: 'firestore_connection' | 'workspace_oauth' | 'none';
+  version: string;
+  appId: string;
+  appSecret: string;
+}) {
+  const result: Record<string, any> = {
+    connectionId: params.connectionId,
+    source: params.source,
+    pageId: params.pageId || null,
+    pageName: params.pageName || null,
+    status: 'SKIPPED',
+    tokenValid: false,
+    tokenType: null,
+    expiresAt: null,
+    scopes: [],
+    hasPagesMessaging: false,
+    hasPagesManageMetadata: false,
+    hasPagesReadEngagement: false,
+    hasPagesManageEngagement: false,
+    appSubscribed: false,
+    messagesSubscribed: false,
+    postbacksSubscribed: false,
+    feedSubscribed: false,
+    subscribedApps: [],
+    error: null,
+    subscriptionError: null,
+  };
+
+  if (!params.pageAccessToken) {
+    result.status = 'FAIL';
+    result.error = { message: 'Missing Page Access Token in mirrorbot_channel_secrets.' };
+    return result;
+  }
+
+  let resolvedPageId = params.pageId;
+
+  const meRes = await fetchJsonWithTimeout(
+    `https://graph.facebook.com/${params.version}/me?fields=id,name,category`,
+    { headers: { Authorization: `Bearer ${params.pageAccessToken}` } }
+  );
+  if (meRes.ok && meRes.json?.id) {
+    resolvedPageId = String(meRes.json.id);
+    result.pageId = resolvedPageId;
+    result.pageName = String(meRes.json.name || params.pageName || '');
+    result.pageCategory = String(meRes.json.category || '');
+    result.tokenValid = true;
+    result.status = 'PASS';
+  } else {
+    result.status = 'FAIL';
+    result.error = {
+      httpStatus: meRes.status,
+      code: meRes.json?.error?.code,
+      subcode: meRes.json?.error?.error_subcode,
+      message: meRes.json?.error?.message || 'Page Access Token validation failed.',
+      fbtraceId: meRes.json?.error?.fbtrace_id,
+    };
+  }
+
+  if (params.appId && params.appSecret) {
+    const appToken = `${params.appId}|${params.appSecret}`;
+    const debugUrl = new URL(`https://graph.facebook.com/${params.version}/debug_token`);
+    debugUrl.searchParams.set('input_token', params.pageAccessToken);
+    const dbgRes = await fetchJsonWithTimeout(debugUrl.toString(), {
+      headers: { Authorization: `Bearer ${appToken}` },
+    });
+    const dbgData = dbgRes.json?.data;
+    if (dbgRes.ok && dbgData) {
+      const scopes: string[] = Array.isArray(dbgData.scopes) ? dbgData.scopes : [];
+      result.tokenValid = Boolean(dbgData.is_valid);
+      result.tokenType = dbgData.type || null;
+      result.expiresAt =
+        typeof dbgData.expires_at === 'number'
+          ? dbgData.expires_at === 0
+            ? 'never'
+            : new Date(dbgData.expires_at * 1000).toISOString()
+          : null;
+      result.scopes = scopes;
+      result.hasPagesMessaging = scopes.includes('pages_messaging');
+      result.hasPagesManageMetadata = scopes.includes('pages_manage_metadata');
+      result.hasPagesReadEngagement = scopes.includes('pages_read_engagement');
+      result.hasPagesManageEngagement = scopes.includes('pages_manage_engagement');
+      result.profileIdMatchesPage =
+        !resolvedPageId || !dbgData.profile_id || String(dbgData.profile_id) === resolvedPageId;
+      if (!dbgData.is_valid || dbgData.type !== 'PAGE' || !scopes.includes('pages_messaging')) {
+        result.status = 'FAIL';
+      }
+    }
+  }
+
+  if (resolvedPageId) {
+    const subRes = await fetchJsonWithTimeout(
+      `https://graph.facebook.com/${params.version}/${encodeURIComponent(resolvedPageId)}/subscribed_apps`,
+      { headers: { Authorization: `Bearer ${params.pageAccessToken}` } }
+    );
+    if (subRes.ok && Array.isArray(subRes.json?.data)) {
+      const apps = subRes.json.data.map((app: any) => ({
+        id: String(app?.id || ''),
+        name: String(app?.name || ''),
+        subscribedFields: Array.isArray(app?.subscribed_fields) ? app.subscribed_fields : [],
+      }));
+      result.subscribedApps = apps;
+      const matchedApp = params.appId
+        ? apps.find((a: any) => a.id === params.appId) || apps[0]
+        : apps[0];
+      if (matchedApp) {
+        result.appSubscribed = true;
+        result.messagesSubscribed = matchedApp.subscribedFields.includes('messages');
+        result.postbacksSubscribed = matchedApp.subscribedFields.includes('messaging_postbacks');
+        result.feedSubscribed = matchedApp.subscribedFields.includes('feed');
+      } else {
+        result.subscriptionError = {
+          message: 'No app is currently subscribed to this Facebook Page.',
+        };
+      }
+    } else {
+      result.subscriptionError = {
+        httpStatus: subRes.status,
+        code: subRes.json?.error?.code,
+        subcode: subRes.json?.error?.error_subcode,
+        message: subRes.json?.error?.message || 'Could not inspect Page subscribed_apps.',
+        fbtraceId: subRes.json?.error?.fbtrace_id,
+      };
+    }
+  }
+
+  return result;
+}
+
+async function inspectSingleWhatsApp(params: {
+  connectionId: string;
+  phoneNumberId: string;
+  wabaId: string;
+  displayPhone: string;
+  verifiedName: string;
+  accessToken: string;
+  version: string;
+  appId: string;
+}) {
+  const result: Record<string, any> = {
+    connectionId: params.connectionId,
+    phoneNumberId: params.phoneNumberId,
+    wabaId: params.wabaId || null,
+    displayPhone: params.displayPhone || null,
+    verifiedName: params.verifiedName || null,
+    status: 'SKIPPED',
+    tokenValid: false,
+    wabaSubscribed: false,
+    subscribedApps: [],
+    error: null,
+  };
+
+  if (!params.accessToken) {
+    result.status = 'FAIL';
+    result.error = { message: 'Missing WhatsApp access token in mirrorbot_channel_secrets.' };
+    return result;
+  }
+
+  const phoneRes = await fetchJsonWithTimeout(
+    `https://graph.facebook.com/${params.version}/${encodeURIComponent(params.phoneNumberId)}?fields=id,display_phone_number,verified_name`,
+    { headers: { Authorization: `Bearer ${params.accessToken}` } }
+  );
+  if (phoneRes.ok && phoneRes.json?.id) {
+    result.tokenValid = true;
+    result.displayPhone = String(phoneRes.json.display_phone_number || params.displayPhone || '');
+    result.verifiedName = String(phoneRes.json.verified_name || params.verifiedName || '');
+    result.status = 'PASS';
+  } else {
+    result.status = 'FAIL';
+    result.error = {
+      httpStatus: phoneRes.status,
+      code: phoneRes.json?.error?.code,
+      subcode: phoneRes.json?.error?.error_subcode,
+      message: phoneRes.json?.error?.message || 'WhatsApp token verification failed.',
+      fbtraceId: phoneRes.json?.error?.fbtrace_id,
+    };
+  }
+
+  if (params.wabaId) {
+    const subRes = await fetchJsonWithTimeout(
+      `https://graph.facebook.com/${params.version}/${encodeURIComponent(params.wabaId)}/subscribed_apps`,
+      { headers: { Authorization: `Bearer ${params.accessToken}` } }
+    );
+    if (subRes.ok && Array.isArray(subRes.json?.data)) {
+      const apps = subRes.json.data.map((item: any) => {
+        const appData = item?.whatsapp_business_api_data || item;
+        return {
+          id: String(appData?.id || ''),
+          name: String(appData?.name || ''),
+        };
+      });
+      result.subscribedApps = apps;
+      const matched = params.appId ? apps.some((a: any) => a.id === params.appId) : apps.length > 0;
+      result.wabaSubscribed = matched;
+      if (!matched) {
+        result.status = 'FAIL';
+        result.error = {
+          message: `Meta App is not subscribed to WABA ${params.wabaId}. Click Re-Subscribe WABA.`,
+        };
+      }
+    } else {
+      result.status = 'FAIL';
+      result.error = {
+        httpStatus: subRes.status,
+        code: subRes.json?.error?.code,
+        message: subRes.json?.error?.message || 'Could not inspect WABA subscribed_apps.',
+      };
+    }
+  }
+
+  return result;
 }
 
 export async function processMetaDiagnosticsGet(
@@ -119,149 +311,145 @@ export async function processMetaDiagnosticsGet(
     FIREBASE_SERVICE_ACCOUNT_KEY: isFirebaseAdminConfigured(),
   };
 
-  const creds = await resolveOwnerPageCredentials(auth.caller.uid);
+  const [connections, ws] = await Promise.all([
+    listConnectionsForUid(auth.caller.uid),
+    getWorkspaceByUid(auth.caller.uid),
+  ]);
 
-  const pageTokenCheck: Record<string, any> = {
-    status: 'SKIPPED',
-    source: creds.source,
-    pageId: creds.pageId || null,
-    pageName: creds.pageName || null,
-    tokenValid: false,
-    tokenType: null,
-    expiresAt: null,
-    scopes: [],
-    hasPagesMessaging: false,
-    hasPagesManageMetadata: false,
-    pageTasks: [],
-    error: null,
-  };
+  const fbConnections = connections.filter(
+    (c) => c.channel === 'facebook_page' && c.status !== 'disconnected'
+  );
+  const waConnections = connections.filter(
+    (c) => c.channel === 'whatsapp' && c.status !== 'disconnected'
+  );
 
-  const subscriptionCheck: Record<string, any> = {
-    status: 'SKIPPED',
-    pageId: creds.pageId || null,
-    appSubscribed: false,
-    messagesSubscribed: false,
-    postbacksSubscribed: false,
-    feedSubscribed: false,
-    subscribedApps: [],
-    error: null,
-  };
+  // Inspect all connected Facebook Pages
+  const connectedPages: Record<string, any>[] = [];
+  for (const conn of fbConnections) {
+    const token =
+      (await getConnectionSecretToken(conn.connectionId)) ||
+      (ws.facebookPage.pageId === conn.externalId ? ws.facebookPage.pageAccessToken || '' : '');
+    const inspection = await inspectSingleFacebookPage({
+      connectionId: conn.connectionId,
+      pageId: conn.externalId,
+      pageName: conn.displayName || 'Facebook Page',
+      pageAccessToken: token,
+      source: 'firestore_connection',
+      version,
+      appId,
+      appSecret,
+    });
+    connectedPages.push(inspection);
+  }
 
+  // Fallback check if legacy workspace has a connected page not yet migrated to connections collection
+  if (connectedPages.length === 0 && ws.facebookPage.connected && ws.facebookPage.pageId) {
+    const inspection = await inspectSingleFacebookPage({
+      connectionId: makeConnectionId('facebook_page', ws.facebookPage.pageId),
+      pageId: ws.facebookPage.pageId,
+      pageName: ws.facebookPage.pageName || 'Connected Page',
+      pageAccessToken: ws.facebookPage.pageAccessToken || '',
+      source: 'workspace_oauth',
+      version,
+      appId,
+      appSecret,
+    });
+    connectedPages.push(inspection);
+  }
+
+  // Inspect all connected WhatsApp numbers
+  const connectedWhatsApp: Record<string, any>[] = [];
+  for (const conn of waConnections) {
+    const token =
+      (await getConnectionSecretToken(conn.connectionId)) ||
+      (ws.whatsapp.phoneNumberId === conn.externalId ? ws.whatsapp.accessToken || '' : '');
+    const inspection = await inspectSingleWhatsApp({
+      connectionId: conn.connectionId,
+      phoneNumberId: conn.externalId,
+      wabaId: conn.wabaId || '',
+      displayPhone: conn.displayPhone || '',
+      verifiedName: conn.displayName || '',
+      accessToken: token,
+      version,
+      appId,
+    });
+    connectedWhatsApp.push(inspection);
+  }
+
+  // Build backwards-compatible primary summary cards from the first connected Page
+  const primaryPage = connectedPages[0] || null;
+  const pageTokenCheck: Record<string, any> = primaryPage
+    ? {
+        status: primaryPage.status,
+        source: primaryPage.source,
+        pageId: primaryPage.pageId,
+        pageName: primaryPage.pageName,
+        tokenValid: primaryPage.tokenValid,
+        tokenType: primaryPage.tokenType,
+        expiresAt: primaryPage.expiresAt,
+        scopes: primaryPage.scopes,
+        hasPagesMessaging: primaryPage.hasPagesMessaging,
+        hasPagesManageMetadata: primaryPage.hasPagesManageMetadata,
+        hasPagesReadEngagement: primaryPage.hasPagesReadEngagement,
+        hasPagesManageEngagement: primaryPage.hasPagesManageEngagement,
+        error: primaryPage.error,
+      }
+    : {
+        status: 'FAIL',
+        source: 'none',
+        pageId: null,
+        pageName: null,
+        tokenValid: false,
+        tokenType: null,
+        expiresAt: null,
+        scopes: [],
+        hasPagesMessaging: false,
+        hasPagesManageMetadata: false,
+        hasPagesReadEngagement: false,
+        hasPagesManageEngagement: false,
+        error: {
+          message:
+            'No Facebook Page connected for this tenant. Connect a Facebook Page in the Channels tab.',
+        },
+      };
+
+  const subscriptionCheck: Record<string, any> = primaryPage
+    ? {
+        status: primaryPage.messagesSubscribed ? 'PASS' : 'FAIL',
+        pageId: primaryPage.pageId,
+        appSubscribed: primaryPage.appSubscribed,
+        messagesSubscribed: primaryPage.messagesSubscribed,
+        postbacksSubscribed: primaryPage.postbacksSubscribed,
+        feedSubscribed: primaryPage.feedSubscribed,
+        subscribedApps: primaryPage.subscribedApps,
+        error: primaryPage.subscriptionError,
+      }
+    : {
+        status: 'SKIPPED',
+        pageId: null,
+        appSubscribed: false,
+        messagesSubscribed: false,
+        postbacksSubscribed: false,
+        feedSubscribed: false,
+        subscribedApps: [],
+        error: null,
+      };
+
+  // Inspect App-level Webhook subscriptions (both "page" and "whatsapp_business_account")
   const appWebhookCheck: Record<string, any> = {
     status: 'SKIPPED',
     callbackUrl: null,
     active: false,
     fields: [],
     hasMessagesField: false,
+    hasFeedField: false,
+    whatsappCallbackUrl: null,
+    whatsappActive: false,
+    whatsappFields: [],
+    hasWhatsAppMessagesField: false,
     error: null,
   };
 
-  let resolvedPageId = creds.pageId;
-
-  if (creds.pageAccessToken) {
-    // 1. Validate Page identity via /me using Page Access Token (note: `tasks` is not a valid Page node field)
-    const meRes = await fetchJsonWithTimeout(
-      `https://graph.facebook.com/${version}/me?fields=id,name,category`,
-      { headers: { Authorization: `Bearer ${creds.pageAccessToken}` } }
-    );
-    if (meRes.ok && meRes.json?.id) {
-      resolvedPageId = String(meRes.json.id);
-      pageTokenCheck.pageId = resolvedPageId;
-      pageTokenCheck.pageName = String(meRes.json.name || creds.pageName || '');
-      pageTokenCheck.pageCategory = String(meRes.json.category || '');
-      pageTokenCheck.tokenValid = true;
-      pageTokenCheck.status = 'PASS';
-    } else {
-      pageTokenCheck.status = 'FAIL';
-      pageTokenCheck.error = {
-        httpStatus: meRes.status,
-        code: meRes.json?.error?.code,
-        subcode: meRes.json?.error?.error_subcode,
-        message: meRes.json?.error?.message || 'Page Access Token validation failed.',
-        fbtraceId: meRes.json?.error?.fbtrace_id,
-      };
-    }
-
-    // 2. Inspect token scopes & type via /debug_token (using App Token on server; never returns token)
-    if (appId && appSecret) {
-      const appToken = `${appId}|${appSecret}`;
-      const debugUrl = new URL(`https://graph.facebook.com/${version}/debug_token`);
-      debugUrl.searchParams.set('input_token', creds.pageAccessToken);
-      const dbgRes = await fetchJsonWithTimeout(debugUrl.toString(), {
-        headers: { Authorization: `Bearer ${appToken}` },
-      });
-      const dbgData = dbgRes.json?.data;
-      if (dbgRes.ok && dbgData) {
-        const scopes: string[] = Array.isArray(dbgData.scopes) ? dbgData.scopes : [];
-        pageTokenCheck.tokenValid = Boolean(dbgData.is_valid);
-        pageTokenCheck.tokenType = dbgData.type || null;
-        pageTokenCheck.expiresAt =
-          typeof dbgData.expires_at === 'number'
-            ? dbgData.expires_at === 0
-              ? 'never'
-              : new Date(dbgData.expires_at * 1000).toISOString()
-            : null;
-        pageTokenCheck.scopes = scopes;
-        pageTokenCheck.hasPagesMessaging = scopes.includes('pages_messaging');
-        pageTokenCheck.hasPagesManageMetadata = scopes.includes('pages_manage_metadata');
-        pageTokenCheck.profileIdMatchesPage =
-          !resolvedPageId || !dbgData.profile_id || String(dbgData.profile_id) === resolvedPageId;
-        if (!dbgData.is_valid || dbgData.type !== 'PAGE' || !scopes.includes('pages_messaging')) {
-          pageTokenCheck.status = 'FAIL';
-        }
-      }
-    }
-
-    // 3. Verify Page webhook subscription (/{pageId}/subscribed_apps)
-    if (resolvedPageId) {
-      subscriptionCheck.pageId = resolvedPageId;
-      const subRes = await fetchJsonWithTimeout(
-        `https://graph.facebook.com/${version}/${encodeURIComponent(resolvedPageId)}/subscribed_apps`,
-        { headers: { Authorization: `Bearer ${creds.pageAccessToken}` } }
-      );
-      if (subRes.ok && Array.isArray(subRes.json?.data)) {
-        const apps = subRes.json.data.map((app: any) => ({
-          id: String(app?.id || ''),
-          name: String(app?.name || ''),
-          subscribedFields: Array.isArray(app?.subscribed_fields) ? app.subscribed_fields : [],
-        }));
-        subscriptionCheck.subscribedApps = apps;
-        const matchedApp = appId
-          ? apps.find((a: any) => a.id === appId) || apps[0]
-          : apps[0];
-        if (matchedApp) {
-          subscriptionCheck.appSubscribed = true;
-          subscriptionCheck.messagesSubscribed = matchedApp.subscribedFields.includes('messages');
-          subscriptionCheck.postbacksSubscribed =
-            matchedApp.subscribedFields.includes('messaging_postbacks');
-          subscriptionCheck.feedSubscribed = matchedApp.subscribedFields.includes('feed');
-          subscriptionCheck.status = subscriptionCheck.messagesSubscribed ? 'PASS' : 'FAIL';
-        } else {
-          subscriptionCheck.status = 'FAIL';
-          subscriptionCheck.error = {
-            message: 'No app is currently subscribed to this Facebook Page.',
-          };
-        }
-      } else {
-        subscriptionCheck.status = 'FAIL';
-        subscriptionCheck.error = {
-          httpStatus: subRes.status,
-          code: subRes.json?.error?.code,
-          subcode: subRes.json?.error?.error_subcode,
-          message: subRes.json?.error?.message || 'Could not inspect Page subscribed_apps.',
-          fbtraceId: subRes.json?.error?.fbtrace_id,
-        };
-      }
-    }
-  } else {
-    pageTokenCheck.status = 'FAIL';
-    pageTokenCheck.error = {
-      message:
-        'No Page Access Token available on server. Connect Page via /mirrorbot (with FIREBASE_SERVICE_ACCOUNT_KEY) or set META_PAGE_ACCESS_TOKEN in Vercel.',
-    };
-  }
-
-  // 4. Inspect App-level Webhook subscriptions (/{appId}/subscriptions) using App Token
   if (appId && appSecret) {
     const appToken = `${appId}|${appSecret}`;
     const appSubRes = await fetchJsonWithTimeout(
@@ -272,14 +460,35 @@ export async function processMetaDiagnosticsGet(
       const pageSub = appSubRes.json.data.find(
         (s: any) => String(s?.object || '').toLowerCase() === 'page'
       );
+      const waSub = appSubRes.json.data.find(
+        (s: any) => String(s?.object || '').toLowerCase() === 'whatsapp_business_account'
+      );
+
+      if (waSub) {
+        const waFields = Array.isArray(waSub.fields)
+          ? waSub.fields
+              .map((f: any) => (typeof f === 'string' ? f : String(f?.name || '')))
+              .filter(Boolean)
+          : [];
+        appWebhookCheck.whatsappCallbackUrl =
+          typeof waSub.callback_url === 'string' ? waSub.callback_url : null;
+        appWebhookCheck.whatsappActive = Boolean(waSub.active);
+        appWebhookCheck.whatsappFields = waFields;
+        appWebhookCheck.hasWhatsAppMessagesField = waFields.includes('messages');
+      }
+
       if (pageSub) {
         const fields = Array.isArray(pageSub.fields)
-          ? pageSub.fields.map((f: any) => (typeof f === 'string' ? f : String(f?.name || ''))).filter(Boolean)
+          ? pageSub.fields
+              .map((f: any) => (typeof f === 'string' ? f : String(f?.name || '')))
+              .filter(Boolean)
           : [];
-        appWebhookCheck.callbackUrl = typeof pageSub.callback_url === 'string' ? pageSub.callback_url : null;
+        appWebhookCheck.callbackUrl =
+          typeof pageSub.callback_url === 'string' ? pageSub.callback_url : null;
         appWebhookCheck.active = Boolean(pageSub.active);
         appWebhookCheck.fields = fields;
         appWebhookCheck.hasMessagesField = fields.includes('messages');
+        appWebhookCheck.hasFeedField = fields.includes('feed');
         const urlOk = Boolean(
           appWebhookCheck.callbackUrl &&
             appWebhookCheck.callbackUrl.includes('/api/mirrorbot/meta-webhook')
@@ -321,7 +530,7 @@ export async function processMetaDiagnosticsGet(
 
   if (options?.checkGemini && geminiConfigured) {
     const start = Date.now();
-    const ownerWs = (await getWorkspaceByUid(auth.caller.uid)) || (await getOwnerFallbackWorkspace());
+    const ownerWs = ws || (await getOwnerFallbackWorkspace());
     const diagBusiness: MirrorBotBusinessContext = ownerWs
       ? (buildBusinessContextFromTenantWorkspace(ownerWs, 'messenger') as MirrorBotBusinessContext)
       : {
@@ -353,7 +562,7 @@ export async function processMetaDiagnosticsGet(
   }
 
   const [diagnosticEvents, replyStats] = await Promise.all([
-    getDiagnosticEvents(50),
+    getDiagnosticEvents(60),
     getReplyLogsForTenant(auth.caller.uid, true),
   ]);
 
@@ -366,9 +575,11 @@ export async function processMetaDiagnosticsGet(
       pageTokenCheck,
       subscriptionCheck,
       appWebhookCheck,
+      connectedPages,
+      connectedWhatsApp,
       geminiCheck,
       externalUserRequirementNote:
-        'For external Facebook accounts (non-Admin/Developer/Tester) to receive automatic Messenger replies, the Meta App must be in Live Mode with approved pages_messaging Advanced Access.',
+        'For external Facebook/WhatsApp business owners (non-Admin/Developer/Tester) to connect and receive live Messenger, Comment, and WhatsApp auto-replies, the Meta App must be in Live Mode with approved Advanced Access permissions.',
       replySummary: replyStats.summary,
       diagnosticEvents,
     },
@@ -387,44 +598,77 @@ export async function processMetaDiagnosticsPost(
   const action = String(body?.action || '').trim();
 
   if (action === 'resubscribe_page') {
-    const creds = await resolveOwnerPageCredentials(auth.caller.uid);
-    if (!creds.pageAccessToken) {
+    const requestedPageId = String(body?.pageId || '').trim();
+    const requestedConnId = String(body?.connectionId || '').trim();
+    const connections = await listConnectionsForUid(auth.caller.uid);
+    const targetConn =
+      connections.find(
+        (c) =>
+          c.channel === 'facebook_page' &&
+          c.status !== 'disconnected' &&
+          ((requestedConnId && c.connectionId === requestedConnId) ||
+            (requestedPageId && c.externalId === requestedPageId))
+      ) || connections.find((c) => c.channel === 'facebook_page' && c.status !== 'disconnected');
+
+    const ws = await getWorkspaceByUid(auth.caller.uid);
+    const targetPageId = targetConn?.externalId || requestedPageId || ws.facebookPage.pageId;
+    const targetConnectionId =
+      targetConn?.connectionId ||
+      (targetPageId ? makeConnectionId('facebook_page', targetPageId) : '');
+    const pageToken =
+      (targetConnectionId ? await getConnectionSecretToken(targetConnectionId) : null) ||
+      ws.facebookPage.pageAccessToken ||
+      '';
+
+    if (!targetPageId || !pageToken) {
       return {
         status: 400,
         data: {
           success: false,
-          error: 'No Page Access Token available on server to re-subscribe the Facebook Page.',
+          error:
+            'No connected Facebook Page token found for this account. Connect a Facebook Page first.',
         },
       };
     }
 
-    let targetPageId = creds.pageId;
-    if (!targetPageId) {
-      const meRes = await fetchJsonWithTimeout(
-        `https://graph.facebook.com/${getGraphApiVersion()}/me?fields=id`,
-        { headers: { Authorization: `Bearer ${creds.pageAccessToken}` } }
-      );
-      if (meRes.ok && meRes.json?.id) {
-        targetPageId = String(meRes.json.id);
-      }
+    const result = await subscribeFacebookPageWebhook(targetPageId, pageToken);
+    if (targetConnectionId) {
+      await updateChannelConnectionMetadata({
+        connectionId: targetConnectionId,
+        uid: auth.caller.uid,
+        updates: {
+          status: result.subscribed ? 'connected' : 'subscription_failed',
+          lastError: result.subscribed
+            ? result.feedErrorMessage || ''
+            : result.errorMessage || 'Page webhook subscription failed',
+          webhookSubscription: {
+            subscribed: result.subscribed,
+            fields: result.fields,
+            messagesSubscribed: result.messagesSubscribed,
+            feedSubscribed: result.feedSubscribed,
+            checkedAt: new Date().toISOString(),
+            errorCode: result.errorCode,
+            errorSubcode: result.errorSubcode,
+            errorMessage: result.errorMessage,
+            feedErrorMessage: result.feedErrorMessage,
+            fbtraceId: result.fbtraceId,
+          },
+        },
+      }).catch(() => {});
     }
 
-    if (!targetPageId) {
-      return {
-        status: 400,
-        data: { success: false, error: 'Could not determine Facebook Page ID.' },
-      };
-    }
-
-    const result = await subscribeFacebookPageWebhook(targetPageId, creds.pageAccessToken);
     await recordDiagnosticEvent(
       {
-        stage: result.subscribed ? 'WEBHOOK_VALIDATED' : 'MESSAGE_PROCESSING_FAILED',
+        stage: result.subscribed ? 'WEBHOOK_VALIDATED' : 'REPLY_SEND_FAILED',
         channel: 'system',
+        tenantUid: auth.caller.uid,
+        connectionId: targetConnectionId || undefined,
+        externalId: targetPageId,
         pageId: targetPageId,
+        httpStatus: result.httpStatus,
         success: result.subscribed,
         detail: result.subscribed
-          ? `Admin re-subscribed Page webhook fields: ${result.fields.join(', ')}`
+          ? `Admin re-subscribed Page ${targetPageId} fields: ${result.fields.join(', ')}${result.feedErrorMessage ? ` (feed note: ${result.feedErrorMessage})` : ''}`
           : `Admin Page re-subscribe failed: ${result.errorMessage || 'unknown'}`,
         errorCode: result.errorCode,
         errorSubcode: result.errorSubcode,
@@ -438,6 +682,84 @@ export async function processMetaDiagnosticsPost(
       data: {
         success: result.subscribed,
         pageId: targetPageId,
+        ...result,
+      },
+    };
+  }
+
+  if (action === 'resubscribe_waba') {
+    const requestedWabaId = String(body?.wabaId || '').trim();
+    const requestedConnId = String(body?.connectionId || '').trim();
+    const connections = await listConnectionsForUid(auth.caller.uid);
+    const targetConn =
+      connections.find(
+        (c) =>
+          c.channel === 'whatsapp' &&
+          c.status !== 'disconnected' &&
+          ((requestedConnId && c.connectionId === requestedConnId) ||
+            (requestedWabaId && c.wabaId === requestedWabaId))
+      ) || connections.find((c) => c.channel === 'whatsapp' && c.status !== 'disconnected');
+
+    const wabaId = targetConn?.wabaId || requestedWabaId;
+    const token = targetConn ? await getConnectionSecretToken(targetConn.connectionId) : null;
+
+    if (!targetConn || !wabaId || !token) {
+      return {
+        status: 400,
+        data: {
+          success: false,
+          error: 'No connected WhatsApp Business Account (with WABA ID & token) found.',
+        },
+      };
+    }
+
+    const result = await subscribeWhatsAppWabaWebhook(wabaId, token);
+    await updateChannelConnectionMetadata({
+      connectionId: targetConn.connectionId,
+      uid: auth.caller.uid,
+      updates: {
+        status: result.subscribed ? 'connected' : 'subscription_failed',
+        lastError: result.subscribed
+          ? ''
+          : result.errorMessage || 'WhatsApp WABA webhook subscription failed',
+        webhookSubscription: {
+          subscribed: result.subscribed,
+          fields: result.subscribed ? ['messages'] : [],
+          messagesSubscribed: result.subscribed,
+          checkedAt: new Date().toISOString(),
+          errorCode: result.errorCode,
+          errorSubcode: result.errorSubcode,
+          errorMessage: result.errorMessage,
+          fbtraceId: result.fbtraceId,
+        },
+      },
+    }).catch(() => {});
+
+    await recordDiagnosticEvent(
+      {
+        stage: result.subscribed ? 'WEBHOOK_VALIDATED' : 'REPLY_SEND_FAILED',
+        channel: 'whatsapp',
+        tenantUid: auth.caller.uid,
+        connectionId: targetConn.connectionId,
+        externalId: targetConn.externalId,
+        pageId: targetConn.externalId,
+        httpStatus: result.httpStatus,
+        success: result.subscribed,
+        detail: result.subscribed
+          ? `Admin re-subscribed WABA ${wabaId} webhook.`
+          : `Admin WABA re-subscribe failed: ${result.errorMessage || 'unknown'}`,
+        errorCode: result.errorCode,
+        errorSubcode: result.errorSubcode,
+        fbtraceId: result.fbtraceId,
+      },
+      true
+    );
+
+    return {
+      status: result.subscribed ? 200 : 502,
+      data: {
+        success: result.subscribed,
+        wabaId,
         ...result,
       },
     };
@@ -473,8 +795,9 @@ export async function processMetaDiagnosticsPost(
 
     await recordDiagnosticEvent(
       {
-        stage: result.status === 200 ? 'GEMINI_RESPONSE_RECEIVED' : 'MESSAGE_PROCESSING_FAILED',
+        stage: result.status === 200 ? 'AI_RESPONSE_RECEIVED' : 'REPLY_SEND_FAILED',
         channel: 'system',
+        tenantUid: auth.caller.uid,
         success: result.status === 200,
         durationMs: Date.now() - start,
         detail:

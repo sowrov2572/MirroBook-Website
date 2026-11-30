@@ -1720,6 +1720,11 @@ export function sanitizeVaultBusinessIdentity(
     websiteUrl: s(obj.websiteUrl ?? fb.websiteUrl, 300),
     businessCategory: s(obj.businessCategory ?? fb.businessCategory, 100),
     contactInformation: s(obj.contactInformation ?? fb.contactInformation, 300),
+    ownerName: s(obj.ownerName ?? fb.ownerName, 100),
+    shopAddress: s(obj.shopAddress ?? fb.shopAddress, 300),
+    businessPhone: s(obj.businessPhone ?? fb.businessPhone, 60),
+    businessEmail: s(obj.businessEmail ?? fb.businessEmail, 160),
+    openingHours: s(obj.openingHours ?? fb.openingHours, 200),
     botName: s(obj.botName ?? fb.botName, 50),
     botDescription: s(obj.botDescription ?? fb.botDescription, 400),
   };

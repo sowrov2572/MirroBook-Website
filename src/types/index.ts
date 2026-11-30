@@ -329,6 +329,11 @@ export interface MirrorBotBusinessIdentity {
   websiteUrl: string;
   businessCategory: string;
   contactInformation: string;
+  ownerName: string;
+  shopAddress: string;
+  businessPhone: string;
+  businessEmail: string;
+  openingHours: string;
   botName: string;
   botDescription: string;
 }
