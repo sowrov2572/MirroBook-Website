@@ -406,23 +406,42 @@
         "uid": { "type": "string" },
         "channel": { "type": "string", "enum": ["facebook_page", "whatsapp"] },
         "externalId": { "type": "string" },
-        "status": { "type": "string", "enum": ["connected", "subscription_failed", "error", "disconnected"] },
-        "pageName": { "type": "string" },
-        "pageCategory": { "type": "string" },
+        "displayName": { "type": "string" },
+        "category": { "type": "string" },
+        "secretRef": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["connected", "pending", "webhook_error", "token_error", "subscription_failed", "error", "disconnected"]
+        },
         "messengerEnabled": { "type": "boolean" },
         "commentsEnabled": { "type": "boolean" },
         "wabaId": { "type": "string" },
-        "wabaName": { "type": "string" },
         "displayPhone": { "type": "string" },
-        "verifiedName": { "type": "string" },
         "webhookSubscription": { "type": "object" },
         "tokenExpiresAt": { "type": "string" },
         "grantedScopes": { "type": "array" },
         "lastError": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
         "connectedAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "disconnectedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["connectionId", "uid", "channel", "externalId", "status", "connectedAt", "updatedAt"]
+      "required": ["connectionId", "uid", "channel", "externalId", "status", "createdAt", "connectedAt", "updatedAt"]
+    },
+    "MirrorBotOAuthSession": {
+      "title": "MirrorBotOAuthSession",
+      "description": "Server-only ephemeral Meta OAuth discovery session holding encrypted discovered Page/WhatsApp tokens pending user selection (TTL 2 hours)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "channel": { "type": "string", "enum": ["facebook", "messenger", "whatsapp"] },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "pages": { "type": "array" },
+        "whatsappNumbers": { "type": "array" }
+      },
+      "required": ["id", "uid", "channel", "createdAt", "expiresAt"]
     },
     "MirrorBotChannelSecret": {
       "title": "MirrorBotChannelSecret",
@@ -567,6 +586,10 @@
     "/mirrorbot_webhook_dedup/{docId}": {
       "schema": "MirrorBotWebhookDedup",
       "description": "Server-only cross-instance webhook deduplication records strictly inaccessible from client SDKs"
+    },
+    "/mirrorbot_oauth_sessions/{sessionId}": {
+      "schema": "MirrorBotOAuthSession",
+      "description": "Server-only ephemeral Meta OAuth discovery sessions storing encrypted discovered tokens pending user multi-Page selection"
     }
   }
 }

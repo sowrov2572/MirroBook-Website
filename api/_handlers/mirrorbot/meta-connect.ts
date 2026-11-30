@@ -23,9 +23,46 @@ import {
   updateChannelConnectionMetadata,
   upsertChannelConnection,
   verifyCallerAuth,
+  type ConnectionStatus,
+  type PageSubscriptionResult,
+  type WabaSubscriptionResult,
 } from '../../_lib/metaStore.js';
 
 const OWNER_ADMIN_EMAIL = 'khansaheb2572@gmail.com';
+
+function resolvePageConnectionStatus(subResult: PageSubscriptionResult): ConnectionStatus {
+  if (subResult.httpStatus === 401 || subResult.errorCode === '190') {
+    return 'token_error';
+  }
+  if (subResult.subscribed && subResult.messagesSubscribed) {
+    return 'connected';
+  }
+  return 'webhook_error';
+}
+
+function buildPageSubscriptionWarning(subResult: PageSubscriptionResult, pageName?: string): string | undefined {
+  const prefix = pageName ? `${pageName}: ` : '';
+  if (subResult.httpStatus === 401 || subResult.errorCode === '190') {
+    return `${prefix}Meta rejected the Page access token (${subResult.errorCode || subResult.httpStatus}). Please reconnect this Facebook Page.`;
+  }
+  if (!subResult.subscribed) {
+    return `${prefix}Page saved, but webhook subscription failed: ${subResult.errorMessage || 'Check Meta permissions and click Retry Webhook.'}`;
+  }
+  if (!subResult.messagesSubscribed) {
+    return `${prefix}Page saved, but Messenger webhook (messages) could not subscribe: ${subResult.errorMessage || 'Check pages_messaging permission.'}`;
+  }
+  if (!subResult.feedSubscribed) {
+    return `${prefix}Messenger is active, but Page comment webhook (feed) could not subscribe: ${subResult.feedErrorMessage || 'Check feed permission in Meta App.'}`;
+  }
+  return undefined;
+}
+
+function resolveWaConnectionStatus(subResult: WabaSubscriptionResult): ConnectionStatus {
+  if (subResult.httpStatus === 401 || subResult.errorCode === '190') {
+    return 'token_error';
+  }
+  return subResult.subscribed ? 'connected' : 'webhook_error';
+}
 
 async function verifyWhatsAppCredentials(
   phoneNumberId: string,
@@ -319,6 +356,194 @@ export async function processMetaConnect(
     };
   }
 
+  if (action === 'connect_pages') {
+    const sessionId = String(body.sessionId || '').trim();
+    const rawPageIds = Array.isArray(body.pageIds) ? body.pageIds : [];
+    const pageIds: string[] = Array.from(
+      new Set(
+        rawPageIds
+          .map((id: unknown) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 25);
+
+    if (pageIds.length === 0) {
+      return {
+        status: 400,
+        data: { success: false, error: 'Please select at least one Facebook Page to connect.' },
+      };
+    }
+
+    const session = await getOAuthSession(sessionId);
+    if (!session || session.uid !== uid) {
+      return {
+        status: 401,
+        data: { success: false, error: 'Facebook login session expired. Please login again.' },
+      };
+    }
+
+    const connectedPages: Array<{
+      connectionId: string;
+      pageId: string;
+      pageName: string;
+      status: ConnectionStatus;
+      webhookSubscribed: boolean;
+      messagesSubscribed: boolean;
+      feedSubscribed: boolean;
+      subscribedFields: string[];
+      warning?: string;
+    }> = [];
+    const conflicts: Array<{ pageId: string; pageName: string; error: string }> = [];
+    const warnings: string[] = [];
+    let latestWorkspace = null;
+
+    for (const targetPageId of pageIds) {
+      const page = session.pages.find((p) => p.id === targetPageId);
+      if (!page) continue;
+
+      const existingOwner = await getChannelRouteOwner('page', page.id);
+      if (existingOwner && existingOwner !== uid) {
+        conflicts.push({
+          pageId: page.id,
+          pageName: page.name,
+          error:
+            'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। (Already connected to another Mirror Bot account.)',
+        });
+        continue;
+      }
+
+      try {
+        const [subResult, tokenMeta] = await Promise.all([
+          subscribeFacebookPageWebhook(page.id, page.accessToken),
+          inspectTokenMetadata(page.accessToken),
+        ]);
+        const nowIso = new Date().toISOString();
+        const status = resolvePageConnectionStatus(subResult);
+        const warning = buildPageSubscriptionWarning(subResult, page.name);
+        if (warning) warnings.push(warning);
+
+        const { connection, workspace } = await upsertChannelConnection({
+          uid,
+          channel: 'facebook_page',
+          externalId: page.id,
+          displayName: page.name,
+          category: page.category,
+          accessToken: page.accessToken,
+          status,
+          tokenExpiresAt: tokenMeta.expiresAt,
+          grantedScopes: tokenMeta.grantedScopes,
+          messengerEnabled: true,
+          commentsEnabled: true,
+          webhookSubscription: {
+            subscribed: subResult.subscribed,
+            fields: subResult.fields,
+            messagesSubscribed: subResult.messagesSubscribed,
+            feedSubscribed: subResult.feedSubscribed,
+            checkedAt: nowIso,
+            httpStatus: subResult.httpStatus,
+            errorCode: subResult.errorCode,
+            errorSubcode: subResult.errorSubcode,
+            errorMessage: subResult.errorMessage,
+            feedErrorMessage: subResult.feedErrorMessage,
+            fbtraceId: subResult.fbtraceId,
+          },
+          lastError:
+            status === 'connected'
+              ? subResult.feedSubscribed
+                ? ''
+                : `Page comment webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+              : subResult.errorMessage || 'Page webhook subscription failed.',
+        });
+
+        latestWorkspace = workspace;
+
+        await recordDiagnosticEvent(
+          {
+            stage: status === 'connected' ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
+            channel: 'system',
+            tenantUid: uid,
+            connectionId: connection.connectionId,
+            externalId: page.id,
+            pageId: page.id,
+            httpStatus: subResult.httpStatus,
+            success: status === 'connected',
+            detail:
+              status === 'connected'
+                ? `Page connected via connect_pages (${subResult.fields.join(', ')})`
+                : `connect_pages status=${status}: ${subResult.errorMessage || 'unknown'}`,
+            errorCode: subResult.errorCode,
+            errorSubcode: subResult.errorSubcode,
+            fbtraceId: subResult.fbtraceId,
+          },
+          true
+        );
+
+        connectedPages.push({
+          connectionId: connection.connectionId,
+          pageId: page.id,
+          pageName: page.name,
+          status,
+          webhookSubscribed: subResult.subscribed,
+          messagesSubscribed: subResult.messagesSubscribed,
+          feedSubscribed: subResult.feedSubscribed,
+          subscribedFields: subResult.fields,
+          warning,
+        });
+      } catch (err: any) {
+        if (err instanceof ChannelOwnershipConflictError) {
+          conflicts.push({
+            pageId: page.id,
+            pageName: page.name,
+            error: err.message,
+          });
+          continue;
+        }
+        if (err instanceof PersistenceUnavailableError) {
+          return {
+            status: 503,
+            data: { success: false, code: 'PERSISTENCE_UNAVAILABLE', error: err.message },
+          };
+        }
+        warnings.push(`${page.name}: ${err?.message || 'Failed to save Facebook Page connection.'}`);
+      }
+    }
+
+    if (connectedPages.length === 0) {
+      if (conflicts.length > 0) {
+        return {
+          status: 409,
+          data: {
+            success: false,
+            code: 'PAGE_ALREADY_CONNECTED',
+            error: conflicts[0].error,
+            conflicts,
+          },
+        };
+      }
+      return {
+        status: 404,
+        data: {
+          success: false,
+          error: warnings[0] || 'None of the selected Facebook Pages could be connected.',
+          warnings,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      data: {
+        success: true,
+        connectedCount: connectedPages.length,
+        connectedPages,
+        conflicts,
+        warnings,
+        subscriptionWarning: warnings.length > 0 ? warnings.join(' | ') : undefined,
+        workspace: latestWorkspace ? toSafeWorkspace(latestWorkspace) : undefined,
+      },
+    };
+  }
+
   if (action === 'connect_page') {
     const sessionId = String(body.sessionId || '').trim();
     const pageId = String(body.pageId || '').trim();
@@ -354,7 +579,8 @@ export async function processMetaConnect(
         inspectTokenMetadata(page.accessToken),
       ]);
       const nowIso = new Date().toISOString();
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const status = resolvePageConnectionStatus(subResult);
+      const subscriptionWarning = buildPageSubscriptionWarning(subResult);
 
       const { connection, workspace } = await upsertChannelConnection({
         uid,
@@ -381,26 +607,28 @@ export async function processMetaConnect(
           feedErrorMessage: subResult.feedErrorMessage,
           fbtraceId: subResult.fbtraceId,
         },
-        lastError: subResult.subscribed
-          ? subResult.feedSubscribed
-            ? ''
-            : `Page comment webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
-          : subResult.errorMessage || 'Page webhook subscription failed.',
+        lastError:
+          status === 'connected'
+            ? subResult.feedSubscribed
+              ? ''
+              : `Page comment webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+            : subResult.errorMessage || 'Page webhook subscription failed.',
       });
 
       await recordDiagnosticEvent(
         {
-          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
+          stage: status === 'connected' ? 'WEBHOOK_VALIDATED' : 'CONNECTION_VALIDATED',
           channel: 'system',
           tenantUid: uid,
           connectionId: connection.connectionId,
           externalId: page.id,
           pageId: page.id,
           httpStatus: subResult.httpStatus,
-          success: subResult.subscribed,
-          detail: subResult.subscribed
-            ? `Page connected via connect_page (${subResult.fields.join(', ')})`
-            : `connect_page webhook subscribe failed: ${subResult.errorMessage || 'unknown'}`,
+          success: status === 'connected',
+          detail:
+            status === 'connected'
+              ? `Page connected via connect_page (${subResult.fields.join(', ')})`
+              : `connect_page status=${status}: ${subResult.errorMessage || 'unknown'}`,
           errorCode: subResult.errorCode,
           errorSubcode: subResult.errorSubcode,
           fbtraceId: subResult.fbtraceId,
@@ -417,7 +645,8 @@ export async function processMetaConnect(
           messagesSubscribed: subResult.messagesSubscribed,
           feedSubscribed: subResult.feedSubscribed,
           subscribedFields: subResult.fields,
-          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          subscriptionWarning,
+          subscriptionError: status === 'connected' ? undefined : subResult.errorMessage,
           feedError: subResult.feedSubscribed ? undefined : subResult.feedErrorMessage,
           workspace: toSafeWorkspace(workspace),
         },
@@ -480,7 +709,7 @@ export async function processMetaConnect(
         inspectTokenMetadata(wa.accessToken),
       ]);
       const nowIso = new Date().toISOString();
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const status = resolveWaConnectionStatus(subResult);
 
       const { connection, workspace } = await upsertChannelConnection({
         uid,
@@ -534,6 +763,9 @@ export async function processMetaConnect(
           success: true,
           connectionStatus: status,
           webhookSubscribed: subResult.subscribed,
+          subscriptionWarning: subResult.subscribed
+            ? undefined
+            : `WhatsApp saved, but WABA webhook subscription failed: ${subResult.errorMessage || 'Please retry webhook subscription.'}`,
           subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
           workspace: toSafeWorkspace(workspace),
         },
@@ -717,7 +949,7 @@ export async function processMetaConnect(
         inspectTokenMetadata(accessToken),
       ]);
       const nowIso = new Date().toISOString();
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const status = resolveWaConnectionStatus(subResult);
 
       const { connection, workspace } = await upsertChannelConnection({
         uid,
@@ -771,6 +1003,9 @@ export async function processMetaConnect(
           success: true,
           connectionStatus: status,
           webhookSubscribed: subResult.subscribed,
+          subscriptionWarning: subResult.subscribed
+            ? undefined
+            : `WhatsApp saved, but WABA webhook subscription failed: ${subResult.errorMessage || 'Please retry webhook subscription.'}`,
           subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
           workspace: toSafeWorkspace(workspace),
         },
@@ -824,7 +1059,8 @@ export async function processMetaConnect(
     const nowIso = new Date().toISOString();
     if (target.channel === 'facebook_page') {
       const subResult = await subscribeFacebookPageWebhook(target.externalId, token);
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const status = resolvePageConnectionStatus(subResult);
+      const subscriptionWarning = buildPageSubscriptionWarning(subResult);
       const updated = await updateChannelConnectionMetadata({
         uid,
         connectionId: target.connectionId,
@@ -843,29 +1079,32 @@ export async function processMetaConnect(
             feedErrorMessage: subResult.feedErrorMessage,
             fbtraceId: subResult.fbtraceId,
           },
-          lastError: subResult.subscribed
-            ? subResult.feedSubscribed
-              ? ''
-              : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
-            : subResult.errorMessage || 'Page webhook subscription failed.',
+          lastError:
+            status === 'connected'
+              ? subResult.feedSubscribed
+                ? ''
+                : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
+              : subResult.errorMessage || 'Page webhook subscription failed.',
         },
       });
       return {
-        status: subResult.subscribed ? 200 : 502,
+        status: status === 'connected' ? 200 : 502,
         data: {
-          success: subResult.subscribed,
+          success: status === 'connected',
+          connectionStatus: status,
           webhookSubscribed: subResult.subscribed,
           messagesSubscribed: subResult.messagesSubscribed,
           feedSubscribed: subResult.feedSubscribed,
           fields: subResult.fields,
-          subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
+          subscriptionWarning,
+          subscriptionError: status === 'connected' ? undefined : subResult.errorMessage,
           feedError: subResult.feedSubscribed ? undefined : subResult.feedErrorMessage,
           workspace: updated ? toSafeWorkspace(updated.workspace) : undefined,
         },
       };
     } else {
       const subResult = await subscribeWhatsAppWabaWebhook(target.wabaId || '', token);
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const status = resolveWaConnectionStatus(subResult);
       const updated = await updateChannelConnectionMetadata({
         uid,
         connectionId: target.connectionId,
@@ -887,10 +1126,14 @@ export async function processMetaConnect(
         },
       });
       return {
-        status: subResult.subscribed ? 200 : 502,
+        status: status === 'connected' ? 200 : 502,
         data: {
-          success: subResult.subscribed,
+          success: status === 'connected',
+          connectionStatus: status,
           webhookSubscribed: subResult.subscribed,
+          subscriptionWarning: subResult.subscribed
+            ? undefined
+            : subResult.errorMessage || 'WABA webhook subscription failed.',
           subscriptionError: subResult.subscribed ? undefined : subResult.errorMessage,
           workspace: updated ? toSafeWorkspace(updated.workspace) : undefined,
         },

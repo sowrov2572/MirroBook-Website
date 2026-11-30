@@ -8,10 +8,20 @@ import {
 } from '../api/_lib/firebaseAdmin.js';
 import {
   ChannelOwnershipConflictError,
+  consumeOAuthState,
+  createOAuthState,
   disconnectChannelConnection,
   getDiagnosticEvents,
+  getWorkspaceByUid,
+  listConnectionsForUid,
+  migrateLegacyConnectionsForUid,
+  redactSensitiveTokens,
   resetMetaStoreMemoryCaches,
+  resolveConnectionByPageId,
+  resolveMetaCallbackUrl,
   saveWorkspaceByUid,
+  subscribeFacebookPageWebhook,
+  toSafeWorkspace,
   upsertChannelConnection,
 } from '../api/_lib/metaStore.js';
 import { processMetaWebhookPost } from '../api/_handlers/mirrorbot/meta-webhook.js';
@@ -948,6 +958,386 @@ async function runTests() {
         "I’m sorry, but I’m unable to provide accurate information about this at the moment. Please contact the shop directly for assistance."
       );
       pass('Scenario P: Smart Human Handoff (English) outputs exact apology + ONLY saved Phone/Owner with zero fabrication');
+    }
+
+    // Scenario Q: Multi-Page persistence across cold starts + save_profile NEVER disconnects connected Pages
+    {
+      const uidMulti = 'uid_multi_persist';
+      await saveWorkspaceByUid(uidMulti, (c) => ({
+        ...c,
+        businessName: 'MultiPage Empire',
+        botName: 'EmpireBot',
+        autoReplyEnabled: true,
+      }));
+      await upsertChannelConnection({
+        uid: uidMulti,
+        channel: 'facebook_page',
+        externalId: 'PAGE_MULTI_1',
+        displayName: 'Empire Dhaka',
+        category: 'Shopping',
+        accessToken: 'EAATOKEN_MULTI_1',
+        status: 'connected',
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: true,
+          fields: ['messages', 'messaging_postbacks', 'feed'],
+          messagesSubscribed: true,
+          feedSubscribed: true,
+          checkedAt: new Date().toISOString(),
+        },
+      });
+      await upsertChannelConnection({
+        uid: uidMulti,
+        channel: 'facebook_page',
+        externalId: 'PAGE_MULTI_2',
+        displayName: 'Empire Chattogram',
+        category: 'Shopping',
+        accessToken: 'EAATOKEN_MULTI_2',
+        status: 'connected',
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: true,
+          fields: ['messages', 'messaging_postbacks', 'feed'],
+          messagesSubscribed: true,
+          feedSubscribed: true,
+          checkedAt: new Date().toISOString(),
+        },
+      });
+
+      // Simulate serverless cold start + subsequent business profile update
+      resetMetaStoreMemoryCaches();
+      const updatedWs = await saveWorkspaceByUid(uidMulti, (c) => ({
+        ...c,
+        businessName: 'MultiPage Empire Updated',
+        knowledgeText: 'Sneakers: ৳2,990',
+      }));
+      const safe = toSafeWorkspace(updatedWs);
+      assert.equal(safe.facebookPages.length, 2, 'Both connected Pages must survive cold start + profile save');
+      assert.ok(safe.facebookPages.every((p) => p.status === 'connected' && Boolean(p.createdAt) && Boolean(p.updatedAt)));
+      assert.equal(safe.facebookPage.connected, true);
+      pass('Scenario Q: Multi-Page connections persist across cold starts and business profile saves');
+    }
+
+    // Scenario R: Independent Messenger vs Feed subscription — Messenger works even when Feed fails
+    {
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const bodyStr = typeof init?.body === 'string' ? init.body : '';
+        if (url.includes('/subscribed_apps')) {
+          if (bodyStr.includes('feed')) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 200, message: 'Missing pages_manage_engagement for feed' },
+              }),
+              { status: 400, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(JSON.stringify({ success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return prevFetch(input, init);
+      }) as typeof fetch;
+
+      try {
+        const sub = await subscribeFacebookPageWebhook('PAGE_PARTIAL_1', 'EAATOKEN_PARTIAL_1');
+        assert.equal(sub.subscribed, true, 'Messenger subscription should succeed');
+        assert.equal(sub.messagesSubscribed, true, 'messagesSubscribed must be true');
+        assert.equal(sub.feedSubscribed, false, 'feedSubscribed must accurately be false');
+        assert.ok(sub.feedErrorMessage?.includes('pages_manage_engagement'));
+
+        await upsertChannelConnection({
+          uid: 'uid_partial',
+          channel: 'facebook_page',
+          externalId: 'PAGE_PARTIAL_1',
+          displayName: 'Partial Sub Shop',
+          accessToken: 'EAATOKEN_PARTIAL_1',
+          status: 'connected',
+          messengerEnabled: true,
+          commentsEnabled: true,
+          webhookSubscription: {
+            subscribed: sub.subscribed,
+            fields: sub.fields,
+            messagesSubscribed: sub.messagesSubscribed,
+            feedSubscribed: sub.feedSubscribed,
+            checkedAt: new Date().toISOString(),
+            feedErrorMessage: sub.feedErrorMessage,
+          },
+        });
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+
+      // Verify Messenger DM triggers reply while Comment webhook is skipped (feedSubscribed=false)
+      let aiCalled = 0;
+      const commentRaw = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: 'PAGE_PARTIAL_1',
+            changes: [
+              {
+                field: 'feed',
+                value: {
+                  item: 'comment',
+                  verb: 'add',
+                  comment_id: 'CMT_SKIP_1',
+                  from: { id: 'USER_99', name: 'Tester' },
+                  message: 'Price?',
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const commentRes = await processMetaWebhookPost(
+        { rawBody: commentRaw, signatureHeader: signWebhookPayload(commentRaw), clientIp: '1.1.1.1' },
+        {
+          runAiChat: async () => {
+            aiCalled += 1;
+            return { status: 200, data: { replies: ['Should not send'] } } as any;
+          },
+        }
+      );
+      assert.equal(commentRes.data.handled, 0, 'Comment must NOT send when feedSubscribed=false');
+      assert.equal(aiCalled, 0, 'AI must not even be called when feedSubscribed=false');
+      pass('Scenario R: Separate Messenger vs Feed subscription keeps Messenger active without silently breaking or faking Feed');
+    }
+
+    // Scenario S: Meta 401/190 on send marks token_error WITHOUT deleting or disconnecting the Page
+    {
+      const uidTok = 'uid_token_err';
+      await upsertChannelConnection({
+        uid: uidTok,
+        channel: 'facebook_page',
+        externalId: 'PAGE_TOK_ERR',
+        displayName: 'Expired Token Shop',
+        accessToken: 'EAATOKEN_EXPIRED_190',
+        status: 'connected',
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: true,
+          fields: ['messages', 'messaging_postbacks', 'feed'],
+          messagesSubscribed: true,
+          feedSubscribed: true,
+          checkedAt: new Date().toISOString(),
+        },
+      });
+
+      forceNextGraphFailure = {
+        status: 401,
+        body: {
+          error: {
+            code: 190,
+            error_subcode: 463,
+            message: 'Error validating access token: Session has expired.',
+            fbtrace_id: 'TRACE_190_TEST',
+          },
+        },
+      };
+
+      const raw = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: 'PAGE_TOK_ERR',
+            messaging: [
+              {
+                sender: { id: 'PSID_TOK_1' },
+                timestamp: Date.now(),
+                message: { mid: 'mid_tok_err_1', text: 'Hello' },
+              },
+            ],
+          },
+        ],
+      });
+      const res = await processMetaWebhookPost(
+        { rawBody: raw, signatureHeader: signWebhookPayload(raw), clientIp: '1.1.1.2' },
+        {
+          runAiChat: async () => ({ status: 200, data: { replies: ['Hello from Expired Shop!'] } }) as any,
+        }
+      );
+      assert.equal(res.data.deliveryFailed, 1);
+
+      resetMetaStoreMemoryCaches();
+      const conns = await listConnectionsForUid(uidTok);
+      assert.equal(conns.length, 1, 'Connection must NOT be deleted on Meta 401/190 error');
+      assert.equal(conns[0].status, 'token_error', 'Connection status must transition to token_error');
+      assert.notEqual(conns[0].status, 'disconnected', 'Must NOT auto-disconnect on token error');
+      pass('Scenario S: Meta 401/190 error marks connection as token_error without deleting or disconnecting it');
+    }
+
+    // Scenario T: Legacy single-Page idempotent migration
+    {
+      const uidLegacy = 'uid_legacy_shop';
+      await mockDb.setDoc('mirrorbot_channel_secrets', uidLegacy, {
+        uid: uidLegacy,
+        businessName: 'Legacy Corner Shop',
+        botName: 'LegacyBot',
+        autoReplyEnabled: true,
+        facebookPage: {
+          connected: true,
+          pageId: 'PAGE_LEGACY_777',
+          pageName: 'Legacy Corner Page',
+          pageCategory: 'Retail',
+          connectedAt: '2026-01-10T10:00:00.000Z',
+          webhookSubscribed: true,
+          pageAccessToken: 'EAATOKEN_LEGACY_777',
+        },
+        messenger: {
+          connected: true,
+          pageId: 'PAGE_LEGACY_777',
+          pageName: 'Legacy Corner Page',
+          connectedAt: '2026-01-10T10:00:00.000Z',
+          webhookSubscribed: true,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+
+      resetMetaStoreMemoryCaches();
+      const mig1 = await migrateLegacyConnectionsForUid(uidLegacy);
+      const mig2 = await migrateLegacyConnectionsForUid(uidLegacy);
+      assert.equal(mig1.length, 1, 'First migration should create 1 migrated Page connection');
+      assert.equal(mig2.length, 1, 'Second migration must be idempotent (still 1, no duplicates)');
+      assert.equal(mig1[0].externalId, 'PAGE_LEGACY_777');
+      assert.equal(mig1[0].status, 'connected');
+
+      const resolved = await resolveConnectionByPageId('PAGE_LEGACY_777');
+      assert.equal(resolved.ok, true, 'Migrated legacy Page must route via resolveConnectionByPageId');
+      assert.equal(resolved.uid, uidLegacy);
+      assert.equal(resolved.accessToken, 'EAATOKEN_LEGACY_777');
+      const ws = await getWorkspaceByUid(uidLegacy);
+      assert.equal(ws.facebookPages.length, 1);
+      pass('Scenario T: Legacy single-Page connection migrates idempotently and routes webhooks cleanly');
+    }
+
+    // Scenario U: Messenger postback + Facebook Comment deduplication
+    {
+      const uidPostback = 'uid_postback_dedup';
+      await upsertChannelConnection({
+        uid: uidPostback,
+        channel: 'facebook_page',
+        externalId: 'PAGE_PB_1',
+        displayName: 'Postback Shop',
+        accessToken: 'EAATOKEN_PB_1',
+        status: 'connected',
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: true,
+          fields: ['messages', 'messaging_postbacks', 'feed'],
+          messagesSubscribed: true,
+          feedSubscribed: true,
+          checkedAt: new Date().toISOString(),
+        },
+      });
+
+      let pbPromptSeen = '';
+      const pbRaw = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: 'PAGE_PB_1',
+            messaging: [
+              {
+                sender: { id: 'PSID_PB_1' },
+                timestamp: 1730000001,
+                postback: { mid: 'pb_mid_1', title: 'Check Prices', payload: 'GET_PRICES' },
+              },
+            ],
+          },
+        ],
+      });
+      const pbRes = await processMetaWebhookPost(
+        { rawBody: pbRaw, signatureHeader: signWebhookPayload(pbRaw), clientIp: '1.1.1.3' },
+        {
+          runAiChat: async (p) => {
+            pbPromptSeen = p.message;
+            return { status: 200, data: { replies: ['Here are our prices!'] } } as any;
+          },
+        }
+      );
+      assert.equal(pbRes.data.handled, 1, 'Messenger postback must be handled');
+      assert.equal(pbPromptSeen, 'Check Prices');
+
+      // Comment deduplication: send exact same comment_id twice -> AI runs only once!
+      let commentAiRuns = 0;
+      const cmtRaw = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: 'PAGE_PB_1',
+            changes: [
+              {
+                field: 'feed',
+                value: {
+                  item: 'comment',
+                  verb: 'add',
+                  comment_id: 'CMT_DEDUP_555',
+                  from: { id: 'USER_DEDUP', name: 'Customer' },
+                  message: 'Available?',
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const c1 = await processMetaWebhookPost(
+        { rawBody: cmtRaw, signatureHeader: signWebhookPayload(cmtRaw), clientIp: '1.1.1.3' },
+        {
+          runAiChat: async () => {
+            commentAiRuns += 1;
+            return { status: 200, data: { replies: ['Yes, available!'] } } as any;
+          },
+        }
+      );
+      const c2 = await processMetaWebhookPost(
+        { rawBody: cmtRaw, signatureHeader: signWebhookPayload(cmtRaw), clientIp: '1.1.1.3' },
+        {
+          runAiChat: async () => {
+            commentAiRuns += 1;
+            return { status: 200, data: { replies: ['Duplicate should never send'] } } as any;
+          },
+        }
+      );
+      assert.equal(c1.data.handled, 1);
+      assert.equal(c2.data.handled, 0, 'Duplicate comment webhook must be blocked');
+      assert.equal(commentAiRuns, 1, 'AI must execute exactly once for duplicate comment delivery');
+      pass('Scenario U: Messenger postback replies work and duplicate Facebook comment webhooks are blocked');
+    }
+
+    // Scenario V: OAuth state round-trip, explicit META_OAUTH_REDIRECT_URI override, and token redaction
+    {
+      const prevRedirectEnv = process.env.META_OAUTH_REDIRECT_URI;
+      try {
+        process.env.META_OAUTH_REDIRECT_URI = 'https://mirrorbook.site/api/mirrorbot/meta-callback';
+        const cb = resolveMetaCallbackUrl('https://some-preview.vercel.app');
+        assert.equal(cb, 'https://mirrorbook.site/api/mirrorbot/meta-callback');
+
+        const state = createOAuthState('uid_oauth_1', 'facebook', cb, '/mirrorbot');
+        const consumed = consumeOAuthState(state);
+        assert.ok(consumed);
+        assert.equal(consumed.uid, 'uid_oauth_1');
+        assert.equal(consumed.redirectUri, cb);
+        assert.equal(consumed.returnPath, '/mirrorbot');
+        // Tampered state must fail verification
+        assert.equal(consumeOAuthState(`${state}tampered`), null);
+
+        const redacted = redactSensitiveTokens(
+          'Failed with Bearer EAASECRET12345678901234567890 and access_token=MY_SECRET_TOKEN_XYZ'
+        );
+        assert.ok(!redacted.includes('EAASECRET12345678901234567890'), 'EAA token must be redacted');
+        assert.ok(!redacted.includes('MY_SECRET_TOKEN_XYZ'), 'access_token query value must be redacted');
+      } finally {
+        if (prevRedirectEnv === undefined) delete process.env.META_OAUTH_REDIRECT_URI;
+        else process.env.META_OAUTH_REDIRECT_URI = prevRedirectEnv;
+      }
+      pass('Scenario V: Signed OAuth state round-trip, META_OAUTH_REDIRECT_URI override, and token redaction verified');
     }
 
     console.log(`\nALL ${passed} SCENARIOS PASSED!\n`);

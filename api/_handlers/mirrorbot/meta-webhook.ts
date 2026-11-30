@@ -1,9 +1,25 @@
 import crypto from 'crypto';
+import {
+  buildBusinessContextFromTenantWorkspace,
+  type MirrorBotPromptChannel,
+} from '../../_lib/aiPromptBuilder.js';
 import { processMirrorBotChat, type MirrorBotBusinessContext } from './chat.js';
 import {
+  appendTenantConversationHistory,
   claimWebhookEvent,
-  resolveWorkspaceByPageId,
-  resolveWorkspaceByWhatsAppPhoneId,
+  getGraphApiVersion,
+  getMetaFallbackPageId,
+  getMetaVerifyToken,
+  getOwnerFallbackWorkspace,
+  getTenantConversationHistory,
+  recordDiagnosticEvent,
+  recordReplyLog,
+  redactSensitiveTokens,
+  resolveConnectionByPageId,
+  resolveConnectionByWhatsAppPhoneId,
+  updateChannelConnectionMetadata,
+  updateWebhookEventStatus,
+  type MirrorBotChannelConnection,
   type MirrorBotWorkspaceRecord,
 } from '../../_lib/metaStore.js';
 
@@ -15,6 +31,19 @@ const ALLOWED_IMAGE_MIMES = new Set([
   'image/webp',
   'image/gif',
 ]);
+
+export interface WebhookRuntimeDeps {
+  runAiChat?: typeof processMirrorBotChat;
+}
+
+interface MetaGraphSendResult {
+  ok: boolean;
+  httpStatus: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  fbtraceId?: string;
+}
 
 function safeEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -97,8 +126,9 @@ async function fetchWhatsAppMediaImage(
 ): Promise<{ mimeType: string; base64Data: string } | null> {
   if (!mediaId || !waToken) return null;
   try {
+    const version = getGraphApiVersion();
     const metaRes = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`,
+      `https://graph.facebook.com/${version}/${encodeURIComponent(mediaId)}`,
       { headers: { Authorization: `Bearer ${waToken}` } }
     );
     if (!metaRes.ok) return null;
@@ -130,129 +160,204 @@ Do not invent prices, delivery dates, client names, guarantees, portfolio detail
 
 const MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS = [
   {
-    "title": "About MirrorBook",
-    "category": "general",
-    "content": "MirrorBook is a creative studio and digital solutions agency. Slogan: Reflecting Creativity. Website: https://mirrorbook.site."
+    title: 'About MirrorBook',
+    category: 'general',
+    content:
+      'MirrorBook is a creative studio and digital solutions agency. Slogan: Reflecting Creativity. Website: https://mirrorbook.site.',
   },
   {
-    "title": "Graphic Design & Branding",
-    "category": "product",
-    "content": "Social media posts, promotional creatives, brand identity, typography systems and marketing graphics."
+    title: 'Graphic Design & Branding',
+    category: 'product',
+    content:
+      'Social media posts, promotional creatives, brand identity, typography systems and marketing graphics.',
   },
   {
-    "title": "Video Editing",
-    "category": "product",
-    "content": "Commercial video editing, professional color grading, sound design and polished brand videos."
+    title: 'Video Editing',
+    category: 'product',
+    content:
+      'Commercial video editing, professional color grading, sound design and polished brand videos.',
   },
   {
-    "title": "Reels & Short-form Video",
-    "category": "product",
-    "content": "Editing for Facebook, Instagram, TikTok and YouTube Shorts, including hooks, captions and pacing."
+    title: 'Reels & Short-form Video',
+    category: 'product',
+    content:
+      'Editing for Facebook, Instagram, TikTok and YouTube Shorts, including hooks, captions and pacing.',
   },
   {
-    "title": "Web Development",
-    "category": "product",
-    "content": "Responsive websites, custom web applications and business-focused digital platforms."
+    title: 'Web Development',
+    category: 'product',
+    content: 'Responsive websites, custom web applications and business-focused digital platforms.',
   },
   {
-    "title": "AI & Software Solutions",
-    "category": "product",
-    "content": "Custom AI automation workflows, Adobe plugin panels and productivity tools, including MirrorPOS and MirrorBot."
+    title: 'AI & Software Solutions',
+    category: 'product',
+    content:
+      'Custom AI automation workflows, Adobe plugin panels and productivity tools, including MirrorPOS and MirrorBot.',
   },
   {
-    "title": "Digital Marketing & Advertising",
-    "category": "product",
-    "content": "Campaign strategy, ad creatives, performance video variations and direct-response scripts."
+    title: 'Digital Marketing & Advertising',
+    category: 'product',
+    content:
+      'Campaign strategy, ad creatives, performance video variations and direct-response scripts.',
   },
   {
-    "title": "Monthly Graphic Design Package",
-    "category": "offer",
-    "content": "Starts at ৳25,000/month. Website describes approximately 4 custom designs per day, around 120 per month."
+    title: 'Monthly Graphic Design Package',
+    category: 'offer',
+    content:
+      'Starts at ৳25,000/month. Website describes approximately 4 custom designs per day, around 120 per month.',
   },
   {
-    "title": "Monthly Video Editing & Reels Package",
-    "category": "offer",
-    "content": "Starts at ৳25,000/month. Website describes approximately 2 edited reels per day, around 60 per month."
+    title: 'Monthly Video Editing & Reels Package',
+    category: 'offer',
+    content:
+      'Starts at ৳25,000/month. Website describes approximately 2 edited reels per day, around 60 per month.',
   },
   {
-    "title": "Master Pack",
-    "category": "offer",
-    "content": "Graphic Design + Video Editing combined, listed at ৳45,000/month."
+    title: 'Master Pack',
+    category: 'offer',
+    content: 'Graphic Design + Video Editing combined, listed at ৳45,000/month.',
   },
   {
-    "title": "Project Inquiry",
-    "category": "faq",
-    "content": "For a custom quotation, ask about project scope, platform, quantity, deadline and references. Direct customers to https://mirrorbook.site/contact."
-  }
+    title: 'Project Inquiry',
+    category: 'faq',
+    content:
+      'For a custom quotation, ask about project scope, platform, quantity, deadline and references. Direct customers to https://mirrorbook.site/contact.',
+  },
 ];
 
-function buildBusinessContextFromWorkspace(
-  workspace: MirrorBotWorkspaceRecord
+function buildTenantBusinessContext(
+  workspace: MirrorBotWorkspaceRecord,
+  channel: MirrorBotPromptChannel,
+  activeConnection?: MirrorBotChannelConnection
 ): MirrorBotBusinessContext {
-  // MirrorBook seed knowledge is only for the explicitly configured first-party Page.
-  // Other customer workspaces must use only their own saved business profile and knowledge.
-  const configuredMirrorBookPageId = (process.env.META_PAGE_ID || '').trim();
-  const isMirrorBook = Boolean(
-    configuredMirrorBookPageId &&
-    workspace.facebookPage.pageId &&
-    workspace.facebookPage.pageId === configuredMirrorBookPageId
+  // Clone workspace with the specific active Page's displayName & category so Multi-Page
+  // setups identify the exact Page receiving the message while using the shop's full saved
+  // products, prices, owner details, opening hours, FAQs, website knowledge & AI personality.
+  const pageScopedWorkspace: MirrorBotWorkspaceRecord =
+    activeConnection && activeConnection.channel === 'facebook_page'
+      ? {
+          ...workspace,
+          facebookPage: {
+            ...workspace.facebookPage,
+            connected: true,
+            pageId: activeConnection.externalId,
+            pageName: activeConnection.displayName || workspace.facebookPage.pageName,
+            pageCategory: activeConnection.category || workspace.facebookPage.pageCategory,
+          },
+          messenger: {
+            ...workspace.messenger,
+            connected: activeConnection.messengerEnabled !== false,
+            pageId: activeConnection.externalId,
+            pageName: activeConnection.displayName || workspace.messenger.pageName,
+          },
+        }
+      : activeConnection && activeConnection.channel === 'whatsapp'
+        ? {
+            ...workspace,
+            whatsapp: {
+              ...workspace.whatsapp,
+              connected: true,
+              phoneNumberId: activeConnection.externalId,
+              displayPhone: activeConnection.displayPhone || workspace.whatsapp.displayPhone,
+              verifiedName: activeConnection.displayName || workspace.whatsapp.verifiedName,
+              wabaId: activeConnection.wabaId || workspace.whatsapp.wabaId,
+            },
+          }
+        : workspace;
+
+  const ctx = buildBusinessContextFromTenantWorkspace(
+    pageScopedWorkspace,
+    channel
+  ) as MirrorBotBusinessContext;
+
+  // MirrorBook seed knowledge is strictly limited to MirrorBook's own explicitly configured fallback Page.
+  const configuredMirrorBookPageId = getMetaFallbackPageId();
+  const activePageId = activeConnection?.externalId || pageScopedWorkspace.facebookPage.pageId;
+  const isConfiguredMirrorBookPage = Boolean(
+    configuredMirrorBookPageId && activePageId && activePageId === configuredMirrorBookPageId
   );
 
-  const defaultWorkPoints = [
-    'Graphic Design & Branding',
-    'Video Editing and Reels',
-    'Web Development',
-    'AI & Software Solutions',
-    'Digital Marketing and Advertising',
-  ];
-  const summary =
-    workspace.workPoints.length > 0
-      ? workspace.workPoints.map((pt) => `• ${pt}`).join('\n')
-      : isMirrorBook
-        ? defaultWorkPoints.map((pt) => `• ${pt}`).join('\n')
-        : 'Products and services provided by the business.';
+  if (isConfiguredMirrorBookPage) {
+    const existingItems = Array.isArray(ctx.knowledgeItems) ? ctx.knowledgeItems : [];
+    ctx.knowledgeItems = [
+      ...existingItems,
+      ...MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS.filter(
+        (seed) => !existingItems.some((item) => item.title.toLowerCase() === seed.title.toLowerCase())
+      ),
+    ].slice(0, 30);
+    if (!ctx.knowledgeText?.includes('MirrorBook is a creative studio')) {
+      ctx.knowledgeText = [ctx.knowledgeText, MIRRORBOOK_DEFAULT_KNOWLEDGE].filter(Boolean).join('\n\n');
+    }
+  }
 
-  const customKnowledgeItems = Array.isArray(workspace.knowledgeItems) ? workspace.knowledgeItems : [];
-  const knowledgeItems = isMirrorBook
-    ? [
-        ...customKnowledgeItems,
-        ...MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS.filter(
-          (item) => !customKnowledgeItems.some((custom) => custom.title.toLowerCase() === item.title.toLowerCase())
-        ),
-      ].slice(0, 30)
-    : customKnowledgeItems;
+  return ctx;
+}
 
+function buildFallbackMirrorBookContext(channel: MirrorBotPromptChannel): MirrorBotBusinessContext {
   return {
-    businessName: workspace.businessName && workspace.businessName !== 'My Business'
-      ? workspace.businessName
-      : (workspace.facebookPage.pageName || 'Your Business'),
-    businessCategory: workspace.facebookPage.pageCategory || (isMirrorBook ? 'Creative Studio & Digital Solutions' : 'Business'),
-    whatYouWorkWith: summary,
+    businessName: 'MirrorBook',
+    businessCategory: 'Creative Studio & Digital Solutions',
+    whatYouWorkWith:
+      'Graphic Design & Branding, Video Editing, Reels & Short-form Video, Web Development, AI & Software Solutions, Digital Marketing & Advertising',
     openingHours: '',
-    deliveryInfo: '',
+    deliveryInfo: 'Custom project delivery is confirmed according to scope and deadline.',
     codAvailable: false,
-    supportPhone: workspace.whatsapp.displayPhone || '',
-    botName: workspace.botName || 'Mirror Bot',
-    knowledgeText: [workspace.knowledgeText, isMirrorBook ? MIRRORBOOK_DEFAULT_KNOWLEDGE : ''].filter(Boolean).join('\n\n'),
-    knowledgeItems,
-    autoLearnKnowledge: workspace.autoLearnKnowledge !== false,
-    connectedChannels: {
-      facebookPage: workspace.facebookPage.connected ? workspace.facebookPage.pageName : undefined,
-      messengerConnected: workspace.messenger.connected,
-      whatsappConnected: workspace.whatsapp.connected,
-      whatsappNumber: workspace.whatsapp.displayPhone || undefined,
-    },
+    supportPhone: '',
+    botName: 'Mirror Bot',
+    knowledgeText: MIRRORBOOK_DEFAULT_KNOWLEDGE,
+    knowledgeItems: MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS,
+    autoLearnKnowledge: true,
+    channel,
   };
+}
+
+function parseMetaGraphError(status: number, body: any, fallback: string): MetaGraphSendResult {
+  const errObj = body?.error;
+  return {
+    ok: false,
+    httpStatus: status,
+    errorCode: errObj?.code !== undefined ? String(errObj.code) : undefined,
+    errorSubcode: errObj?.error_subcode !== undefined ? String(errObj.error_subcode) : undefined,
+    errorMessage: redactSensitiveTokens(
+      typeof errObj?.message === 'string' && errObj.message.trim()
+        ? errObj.message.trim()
+        : fallback
+    ).slice(0, 260),
+    fbtraceId: typeof errObj?.fbtrace_id === 'string' ? errObj.fbtrace_id : undefined,
+  };
+}
+
+async function handleMetaTokenErrorIfNeeded(params: {
+  uid?: string;
+  connectionId?: string;
+  sendResult: MetaGraphSendResult;
+}): Promise<void> {
+  const isTokenError =
+    params.sendResult.httpStatus === 401 || params.sendResult.errorCode === '190';
+  if (!isTokenError || !params.uid || !params.connectionId) return;
+
+  // Mark status as token_error WITHOUT deleting or disconnecting the Page/WhatsApp connection!
+  await updateChannelConnectionMetadata({
+    uid: params.uid,
+    connectionId: params.connectionId,
+    updates: {
+      status: 'token_error',
+      lastError: `Meta rejected access token (${params.sendResult.errorCode || params.sendResult.httpStatus}): ${params.sendResult.errorMessage || 'Please reconnect this account.'}`,
+    },
+  }).catch(() => {});
 }
 
 async function sendMessengerReply(
   recipientId: string,
   text: string,
   pageToken: string
-): Promise<boolean> {
-  if (!pageToken || !recipientId || !text) return false;
+): Promise<MetaGraphSendResult> {
+  if (!pageToken || !recipientId || !text) {
+    return { ok: false, httpStatus: 0, errorMessage: 'Missing recipientId, text, or pageToken.' };
+  }
   try {
-    const response = await fetch('https://graph.facebook.com/v21.0/me/messages', {
+    const version = getGraphApiVersion();
+    const response = await fetch(`https://graph.facebook.com/${version}/me/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${pageToken}`,
@@ -264,9 +369,25 @@ async function sendMessengerReply(
         message: { text },
       }),
     });
-    return response.ok;
-  } catch {
-    return false;
+    const body: any = await response.json().catch(() => null);
+    if (!response.ok) {
+      const parsed = parseMetaGraphError(response.status, body, `Meta Messenger API HTTP ${response.status}`);
+      console.error('[mirrorbot-messenger] Meta API rejected reply:', {
+        httpStatus: parsed.httpStatus,
+        code: parsed.errorCode,
+        subcode: parsed.errorSubcode,
+        message: parsed.errorMessage,
+        fbtraceId: parsed.fbtraceId,
+      });
+      return parsed;
+    }
+    return { ok: true, httpStatus: response.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      errorMessage: redactSensitiveTokens(String(err?.message || 'Network error')).slice(0, 220),
+    };
   }
 }
 
@@ -274,11 +395,14 @@ async function sendFacebookCommentReply(
   commentId: string,
   text: string,
   pageToken: string
-): Promise<boolean> {
-  if (!pageToken || !commentId || !text) return false;
+): Promise<MetaGraphSendResult> {
+  if (!pageToken || !commentId || !text) {
+    return { ok: false, httpStatus: 0, errorMessage: 'Missing commentId, text, or pageToken.' };
+  }
   try {
+    const version = getGraphApiVersion();
     const response = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(commentId)}/comments`,
+      `https://graph.facebook.com/${version}/${encodeURIComponent(commentId)}/comments`,
       {
         method: 'POST',
         headers: {
@@ -288,19 +412,29 @@ async function sendFacebookCommentReply(
         body: JSON.stringify({ message: text }),
       }
     );
+    const body: any = await response.json().catch(() => null);
     if (!response.ok) {
-      const errorBody: any = await response.json().catch(() => null);
+      const parsed = parseMetaGraphError(
+        response.status,
+        body,
+        `Meta Comment Reply API HTTP ${response.status}`
+      );
       console.error('[mirrorbot-comment-reply] Meta API rejected reply:', {
-        httpStatus: response.status,
-        code: errorBody?.error?.code,
-        subcode: errorBody?.error?.error_subcode,
-        message: String(errorBody?.error?.message || 'Unknown Meta API error').slice(0, 220),
-        fbtraceId: errorBody?.error?.fbtrace_id,
+        httpStatus: parsed.httpStatus,
+        code: parsed.errorCode,
+        subcode: parsed.errorSubcode,
+        message: parsed.errorMessage,
+        fbtraceId: parsed.fbtraceId,
       });
+      return parsed;
     }
-    return response.ok;
-  } catch {
-    return false;
+    return { ok: true, httpStatus: response.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      errorMessage: redactSensitiveTokens(String(err?.message || 'Network error')).slice(0, 220),
+    };
   }
 }
 
@@ -309,44 +443,53 @@ async function sendWhatsAppReply(
   text: string,
   waToken: string,
   phoneNumberId: string
-): Promise<boolean> {
-  if (!waToken || !phoneNumberId || !toNumber || !text) return false;
+): Promise<MetaGraphSendResult> {
+  if (!waToken || !phoneNumberId || !toNumber || !text) {
+    return { ok: false, httpStatus: 0, errorMessage: 'Missing WhatsApp send parameters.' };
+  }
   try {
-    const response = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${waToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        to: toNumber,
-        type: 'text',
-        text: { body: text },
-      }),
-    });
+    const version = getGraphApiVersion();
+    const response = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(phoneNumberId)}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${waToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: toNumber,
+          type: 'text',
+          text: { body: text },
+        }),
+      }
+    );
     const responseBody: any = await response.json().catch(() => null);
     if (!response.ok) {
+      const parsed = parseMetaGraphError(
+        response.status,
+        responseBody,
+        `Meta WhatsApp API HTTP ${response.status}`
+      );
       console.error('[mirrorbot-whatsapp] Meta send API rejected reply:', {
         phoneNumberId,
-        httpStatus: response.status,
-        errorCode: responseBody?.error?.code,
-        errorSubcode: responseBody?.error?.error_subcode,
-        errorType: responseBody?.error?.type,
-        errorMessage: typeof responseBody?.error?.message === 'string'
-          ? responseBody.error.message.slice(0, 240)
-          : 'Unknown Graph API error',
-        fbtraceId: responseBody?.error?.fbtrace_id,
+        httpStatus: parsed.httpStatus,
+        errorCode: parsed.errorCode,
+        errorSubcode: parsed.errorSubcode,
+        errorMessage: parsed.errorMessage,
+        fbtraceId: parsed.fbtraceId,
       });
-      return false;
+      return parsed;
     }
-    return true;
+    return { ok: true, httpStatus: response.status };
   } catch (err: any) {
+    const msg = redactSensitiveTokens(String(err?.message || 'Unknown network error')).slice(0, 200);
     console.error('[mirrorbot-whatsapp] Network error sending reply:', {
       phoneNumberId,
-      message: String(err?.message || 'Unknown network error').slice(0, 200),
+      message: msg,
     });
-    return false;
+    return { ok: false, httpStatus: 0, errorMessage: msg };
   }
 }
 
@@ -358,7 +501,7 @@ export async function processMetaWebhookGet(query: URLSearchParams): Promise<{
   const mode = query.get('hub.mode') || '';
   const token = query.get('hub.verify_token') || '';
   const challenge = query.get('hub.challenge') || '';
-  const expectedToken = (process.env.META_WEBHOOK_VERIFY_TOKEN || '').trim();
+  const expectedToken = getMetaVerifyToken();
   const appSecretSet = Boolean((process.env.META_APP_SECRET || '').trim());
 
   // Direct browser health check (no Meta hub.mode handshake query)
@@ -403,11 +546,14 @@ export async function processMetaWebhookGet(query: URLSearchParams): Promise<{
   };
 }
 
-export async function processMetaWebhookPost(params: {
-  rawBody: string;
-  signatureHeader?: string;
-  clientIp: string;
-}): Promise<{ status: number; data: Record<string, any> }> {
+export async function processMetaWebhookPost(
+  params: {
+    rawBody: string;
+    signatureHeader?: string;
+    clientIp: string;
+  },
+  deps?: WebhookRuntimeDeps
+): Promise<{ status: number; data: Record<string, any> }> {
   if (!verifyMetaSignature(params.rawBody, params.signatureHeader)) {
     return { status: 403, data: { success: false, error: 'Invalid webhook signature.' } };
   }
@@ -419,108 +565,265 @@ export async function processMetaWebhookPost(params: {
     return { status: 400, data: { success: false, error: 'Invalid JSON payload.' } };
   }
 
+  const runAiChat = deps?.runAiChat || processMirrorBotChat;
   let handled = 0;
   let deliveryFailed = 0;
 
-  // 1. Multi-Tenant Facebook Page Comments & Messenger DMs (Text + Photos)
+  // 1. Multi-Tenant, Multi-Page Facebook Comments & Messenger DMs (Text + Photos + Postbacks)
   if (payload?.object === 'page' && Array.isArray(payload.entry)) {
     const fallbackPageToken = (process.env.META_PAGE_ACCESS_TOKEN || '').trim();
+    const fallbackPageId = getMetaFallbackPageId();
+
     for (const entry of payload.entry) {
       const pageId = String(entry?.id || '').trim();
       if (!pageId) continue;
 
-      const workspace = await resolveWorkspaceByPageId(pageId);
-      if (workspace && !workspace.autoReplyEnabled) continue;
-
-      // The environment fallback token belongs only to MirrorBook's own configured Page.
-      // Every other Page must resolve to its own authenticated tenant workspace.
+      const resolved = await resolveConnectionByPageId(pageId);
       const isConfiguredMirrorBookPage = Boolean(
-        (process.env.META_PAGE_ID || '').trim() &&
-        pageId === (process.env.META_PAGE_ID || '').trim()
+        fallbackPageId && pageId === fallbackPageId && fallbackPageToken
       );
-      if (!workspace && !isConfiguredMirrorBookPage) {
-        console.warn('[mirrorbot] Ignoring Page webhook without a tenant workspace:', { pageId });
+
+      if (!resolved.ok && !isConfiguredMirrorBookPage) {
+        console.warn('[mirrorbot] Ignoring Page webhook without an active tenant connection:', {
+          pageId,
+          reason: resolved.reason || 'unknown',
+        });
+        await recordDiagnosticEvent(
+          {
+            stage: 'TENANT_RESOLVED',
+            channel: 'messenger',
+            pageId,
+            externalId: pageId,
+            success: false,
+            detail: `Unrouted Page webhook (${resolved.reason || 'route_not_found'})`,
+          },
+          false
+        );
         continue;
       }
 
-      const pageToken = workspace?.facebookPage.pageAccessToken ||
-        (isConfiguredMirrorBookPage ? fallbackPageToken : '');
+      const workspace =
+        resolved.ok && resolved.workspace
+          ? resolved.workspace
+          : isConfiguredMirrorBookPage
+            ? await getOwnerFallbackWorkspace()
+            : null;
+      const connection = resolved.ok ? resolved.connection : undefined;
+
+      if (workspace && !workspace.autoReplyEnabled) {
+        continue;
+      }
+
+      // Strict token isolation: use ONLY this Page's own secret token.
+      // Never borrow another Page's token or fall back to global env token for customer Pages.
+      const pageToken =
+        resolved.ok && resolved.accessToken
+          ? resolved.accessToken
+          : !resolved.ok && isConfiguredMirrorBookPage
+            ? fallbackPageToken
+            : '';
       if (!pageToken) continue;
 
-      const messengerEnabled = workspace ? workspace.messenger.connected : isConfiguredMirrorBookPage;
-      const feedEnabled = workspace ? workspace.facebookPage.connected : isConfiguredMirrorBookPage;
-      const business: MirrorBotBusinessContext = workspace
-        ? buildBusinessContextFromWorkspace(workspace)
-        : {
-            businessName: 'MirrorBook',
-            businessCategory: 'Creative Studio & Digital Solutions',
-            whatYouWorkWith:
-              'Graphic Design & Branding, Video Editing, Reels & Short-form Video, Web Development, AI & Software Solutions, Digital Marketing & Advertising',
-            openingHours: '',
-            deliveryInfo: 'Custom project delivery is confirmed according to scope and deadline.',
-            codAvailable: false,
-            supportPhone: '',
-            botName: 'Mirror Bot',
-            knowledgeText: MIRRORBOOK_DEFAULT_KNOWLEDGE,
-            knowledgeItems: MIRRORBOOK_DEFAULT_KNOWLEDGE_ITEMS,
-            autoLearnKnowledge: true,
-          };
+      const tenantUid = resolved.uid || workspace?.uid || 'owner_fallback';
+      const connectionId = connection?.connectionId;
 
-      // 1a. Messenger direct messages (supports text + customer photos)
+      // Respect independent per-Page channel toggles AND actual Meta subscription status
+      const messengerToggleOn = connection
+        ? connection.messengerEnabled !== false
+        : isConfiguredMirrorBookPage;
+      const messengerSubActive = connection?.webhookSubscription
+        ? connection.webhookSubscription.messagesSubscribed !== false
+        : true;
+      const messengerEnabled = messengerToggleOn && messengerSubActive;
+
+      const commentsToggleOn = connection
+        ? connection.commentsEnabled !== false
+        : isConfiguredMirrorBookPage;
+      const feedSubActive = connection?.webhookSubscription
+        ? connection.webhookSubscription.feedSubscribed !== false
+        : true;
+      const feedEnabled = commentsToggleOn && feedSubActive;
+
+      // 1a. Messenger direct messages & postbacks (supports text + customer photos + postbacks)
       if (messengerEnabled) {
         const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
-        for (const event of events) {
-          const senderId = event?.sender?.id;
-          if (!senderId || event?.message?.is_echo || senderId === pageId) continue;
+        if (events.length > 0) {
+          const messengerBusiness = workspace
+            ? buildTenantBusinessContext(workspace, 'messenger', connection)
+            : buildFallbackMirrorBookContext('messenger');
 
-          // Meta may retry the same webhook delivery. Claim the message ID before
-          // generating or sending a reply so one incoming DM is handled only once.
-          const messageId = String(event?.message?.mid || '').trim();
-          const eventKey = messageId
-            ? `messenger:${pageId}:${messageId}`
-            : `messenger:${pageId}:${senderId}:${String(event?.timestamp || '')}:${String(event?.message?.text || '').trim()}`;
-          const claimed = await claimWebhookEvent(eventKey, { channel: 'messenger', pageId });
-          if (!claimed) {
-            console.log('[mirrorbot-messenger] Skipping duplicate message event:', { pageId, hasMessageId: Boolean(messageId) });
-            continue;
-          }
+          for (const event of events) {
+            const senderId = String(event?.sender?.id || '').trim();
+            if (!senderId || event?.message?.is_echo || senderId === pageId) continue;
 
-          const msgText = typeof event?.message?.text === 'string' ? event.message.text.trim() : '';
-          const attachments = Array.isArray(event?.message?.attachments)
-            ? event.message.attachments
-            : [];
-          const imageAttachment = attachments.find(
-            (att: any) => att?.type === 'image' && typeof att?.payload?.url === 'string'
-          );
+            const rawMsgText =
+              typeof event?.message?.text === 'string' ? event.message.text.trim() : '';
+            const postbackTitle =
+              typeof event?.postback?.title === 'string' ? event.postback.title.trim() : '';
+            const postbackPayload =
+              typeof event?.postback?.payload === 'string' ? event.postback.payload.trim() : '';
+            const msgText = rawMsgText || postbackTitle || postbackPayload;
 
-          if (!msgText && !imageAttachment) continue;
+            const attachments = Array.isArray(event?.message?.attachments)
+              ? event.message.attachments
+              : [];
+            const imageAttachment = attachments.find(
+              (att: any) => att?.type === 'image' && typeof att?.payload?.url === 'string'
+            );
 
-          const image = imageAttachment
-            ? await fetchMetaImageAsBase64(imageAttachment.payload.url)
-            : null;
+            if (!msgText && !imageAttachment) continue;
 
-          if (!msgText && !image) continue;
+            // Meta may retry the same webhook delivery. Claim the event key BEFORE
+            // generating or sending an AI reply so each message/postback is handled once.
+            const messageId = String(event?.message?.mid || '').trim();
+            const postbackMid = String(event?.postback?.mid || '').trim();
+            const eventKey = messageId
+              ? `messenger:${pageId}:${messageId}`
+              : postbackMid
+                ? `messenger_postback:${pageId}:${postbackMid}`
+                : `messenger:${pageId}:${senderId}:${String(event?.timestamp || '')}:${msgText.slice(0, 80)}`;
+            const claimed = await claimWebhookEvent(eventKey, {
+              channel: 'messenger',
+              pageId,
+              tenantUid,
+            });
+            if (!claimed) {
+              console.log('[mirrorbot-messenger] Skipping duplicate message event:', {
+                pageId,
+                hasMessageId: Boolean(messageId || postbackMid),
+              });
+              continue;
+            }
 
-          const aiResult = await processMirrorBotChat(
-            {
-              business,
-              message: msgText,
-              image,
-              history: [],
-            },
-            params.clientIp
-          );
-          if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
-            // Keep the AI's one-or-two chat bubbles in a single Messenger message.
+            const image = imageAttachment
+              ? await fetchMetaImageAsBase64(imageAttachment.payload.url)
+              : null;
+
+            if (!msgText && !image) continue;
+
+            const historyKey = `${tenantUid}:page_${pageId}`;
+            const history = getTenantConversationHistory(historyKey, 'messenger', senderId);
+
+            const aiResult = await runAiChat(
+              {
+                business: messengerBusiness,
+                message: msgText,
+                image,
+                history,
+                fastWebhookMode: true,
+              },
+              params.clientIp
+            );
+
+            if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+              const errMsg = redactSensitiveTokens(
+                String(aiResult.data?.error || 'No AI reply returned')
+              ).slice(0, 220);
+              console.error('[mirrorbot-messenger] AI reply generation failed:', {
+                pageId,
+                status: aiResult.status,
+                error: errMsg,
+              });
+              await updateWebhookEventStatus(eventKey, 'failed', errMsg);
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_FAILED',
+                  channel: 'messenger',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  eventId: eventKey,
+                  success: false,
+                  detail: `AI generation failed (HTTP ${aiResult.status}): ${errMsg}`,
+                },
+                true
+              );
+              continue;
+            }
+
             const combinedReply = aiResult.data.replies
               .map((reply) => String(reply || '').trim())
               .filter(Boolean)
               .join(' ')
               .trim();
-            if (combinedReply) {
-              const sent = await sendMessengerReply(String(senderId), combinedReply, pageToken);
-              if (sent) handled += 1;
-              else deliveryFailed += 1;
+
+            if (!combinedReply) continue;
+
+            const sendRes = await sendMessengerReply(senderId, combinedReply, pageToken);
+            if (sendRes.ok) {
+              handled += 1;
+              appendTenantConversationHistory(
+                historyKey,
+                'messenger',
+                senderId,
+                msgText,
+                [combinedReply],
+                Boolean(image)
+              );
+              await updateWebhookEventStatus(eventKey, 'sent');
+              await recordReplyLog({
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                channel: 'messenger',
+                senderId,
+                senderName: `Messenger User (${senderId.slice(-4)})`,
+                customerMessage: msgText || '[Photo]',
+                hasImage: Boolean(image),
+                botReply: combinedReply,
+                status: 'sent',
+              });
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_SUCCESS',
+                  channel: 'messenger',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  eventId: eventKey,
+                  httpStatus: sendRes.httpStatus,
+                  success: true,
+                  detail: `Messenger reply sent for Page ${pageId}`,
+                },
+                false
+              );
+            } else {
+              deliveryFailed += 1;
+              await handleMetaTokenErrorIfNeeded({ uid: tenantUid, connectionId, sendResult: sendRes });
+              await updateWebhookEventStatus(eventKey, 'failed', sendRes.errorMessage);
+              await recordReplyLog({
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                channel: 'messenger',
+                senderId,
+                senderName: `Messenger User (${senderId.slice(-4)})`,
+                customerMessage: msgText || '[Photo]',
+                hasImage: Boolean(image),
+                botReply: combinedReply,
+                status: 'failed',
+                errorNote: sendRes.errorMessage,
+              });
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_FAILED',
+                  channel: 'messenger',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  eventId: eventKey,
+                  httpStatus: sendRes.httpStatus,
+                  success: false,
+                  detail: `Messenger send failed: ${sendRes.errorMessage || 'unknown'}`,
+                  errorCode: sendRes.errorCode,
+                  errorSubcode: sendRes.errorSubcode,
+                  fbtraceId: sendRes.fbtraceId,
+                },
+                true
+              );
             }
           }
         }
@@ -529,46 +832,155 @@ export async function processMetaWebhookPost(params: {
       // 1b. Facebook Page post comments (supports text + photo comments)
       if (feedEnabled) {
         const changes = Array.isArray(entry?.changes) ? entry.changes : [];
-        for (const change of changes) {
-          if (change?.field !== 'feed') continue;
-          const val = change?.value || {};
-          console.log('[mirrorbot-feed-event]', JSON.stringify({
-            pageId,
-            item: val.item || '',
-            verb: val.verb || '',
-            hasCommentId: Boolean(val.comment_id),
-            hasMessage: Boolean(typeof val.message === 'string' && val.message.trim()),
-            fromPage: Boolean(val.from?.id && val.from.id === (workspace?.facebookPage.pageId || pageId)),
-          }));
-          if (val.item !== 'comment' || val.verb !== 'add') continue;
+        const commentChanges = changes.filter(
+          (ch: any) =>
+            ch?.field === 'feed' && ch?.value?.item === 'comment' && ch?.value?.verb === 'add'
+        );
 
-          const commentId = val.comment_id;
-          const messageText = typeof val.message === 'string' ? val.message.trim() : '';
-          const photoUrl = typeof val.photo === 'string' ? val.photo.trim() : '';
-          const fromId = val.from?.id;
+        if (commentChanges.length > 0) {
+          const commentBusiness = workspace
+            ? buildTenantBusinessContext(workspace, 'facebook_comment', connection)
+            : buildFallbackMirrorBookContext('facebook_comment');
 
-          if (!commentId || (fromId && fromId === (workspace?.facebookPage.pageId || pageId))) {
-            continue;
-          }
-          if (!messageText && !photoUrl) continue;
+          for (const change of commentChanges) {
+            const val = change?.value || {};
+            const commentId = String(val.comment_id || '').trim();
+            const messageText = typeof val.message === 'string' ? val.message.trim() : '';
+            const photoUrl = typeof val.photo === 'string' ? val.photo.trim() : '';
+            const fromId = String(val.from?.id || '').trim();
+            const fromName = String(val.from?.name || 'Facebook User').trim().slice(0, 120);
 
-          const image = photoUrl ? await fetchMetaImageAsBase64(photoUrl) : null;
-          if (!messageText && !image) continue;
+            // Prevent infinite reply loop when Page itself posts a comment reply
+            if (!commentId || (fromId && fromId === pageId)) {
+              continue;
+            }
+            if (!messageText && !photoUrl) continue;
 
-          const aiResult = await processMirrorBotChat(
-            {
-              business,
-              message: messageText,
-              image,
-              history: [],
-            },
-            params.clientIp
-          );
-          if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
-            const combined = aiResult.data.replies.join(' ');
-            const sent = await sendFacebookCommentReply(String(commentId), combined, pageToken);
-            if (sent) handled += 1;
-            else deliveryFailed += 1;
+            // Deduplicate Meta comment webhook retries BEFORE AI call or Graph send
+            const commentEventKey = `fb_comment:${pageId}:${commentId}`;
+            const claimed = await claimWebhookEvent(commentEventKey, {
+              channel: 'facebook_comment',
+              pageId,
+              tenantUid,
+            });
+            if (!claimed) {
+              console.log('[mirrorbot-comment-reply] Skipping duplicate comment event:', {
+                pageId,
+                commentId,
+              });
+              continue;
+            }
+
+            const image = photoUrl ? await fetchMetaImageAsBase64(photoUrl) : null;
+            if (!messageText && !image) continue;
+
+            const aiResult = await runAiChat(
+              {
+                business: commentBusiness,
+                message: messageText,
+                image,
+                history: [],
+                fastWebhookMode: true,
+              },
+              params.clientIp
+            );
+
+            if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+              const errMsg = redactSensitiveTokens(
+                String(aiResult.data?.error || 'No AI comment reply returned')
+              ).slice(0, 220);
+              await updateWebhookEventStatus(commentEventKey, 'failed', errMsg);
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_FAILED',
+                  channel: 'facebook_comment',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  commentId,
+                  success: false,
+                  detail: `Comment AI generation failed: ${errMsg}`,
+                },
+                true
+              );
+              continue;
+            }
+
+            const combined = aiResult.data.replies
+              .map((r) => String(r || '').trim())
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+            if (!combined) continue;
+
+            const sendRes = await sendFacebookCommentReply(commentId, combined, pageToken);
+            if (sendRes.ok) {
+              handled += 1;
+              await updateWebhookEventStatus(commentEventKey, 'sent');
+              await recordReplyLog({
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                channel: 'facebook_comment',
+                senderId: fromId || commentId,
+                senderName: fromName,
+                customerMessage: messageText || '[Photo Comment]',
+                hasImage: Boolean(image),
+                botReply: combined,
+                status: 'sent',
+              });
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_SUCCESS',
+                  channel: 'facebook_comment',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  commentId,
+                  httpStatus: sendRes.httpStatus,
+                  success: true,
+                  detail: `Comment reply posted on Page ${pageId}`,
+                },
+                false
+              );
+            } else {
+              deliveryFailed += 1;
+              await handleMetaTokenErrorIfNeeded({ uid: tenantUid, connectionId, sendResult: sendRes });
+              await updateWebhookEventStatus(commentEventKey, 'failed', sendRes.errorMessage);
+              await recordReplyLog({
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                channel: 'facebook_comment',
+                senderId: fromId || commentId,
+                senderName: fromName,
+                customerMessage: messageText || '[Photo Comment]',
+                hasImage: Boolean(image),
+                botReply: combined,
+                status: 'failed',
+                errorNote: sendRes.errorMessage,
+              });
+              await recordDiagnosticEvent(
+                {
+                  stage: 'REPLY_SEND_FAILED',
+                  channel: 'facebook_comment',
+                  tenantUid,
+                  connectionId,
+                  externalId: pageId,
+                  pageId,
+                  commentId,
+                  httpStatus: sendRes.httpStatus,
+                  success: false,
+                  detail: `Comment reply send failed: ${sendRes.errorMessage || 'unknown'}`,
+                  errorCode: sendRes.errorCode,
+                  errorSubcode: sendRes.errorSubcode,
+                  fbtraceId: sendRes.fbtraceId,
+                },
+                true
+              );
+            }
           }
         }
       }
@@ -583,38 +995,44 @@ export async function processMetaWebhookPost(params: {
     for (const entry of payload.entry) {
       const changes = Array.isArray(entry?.changes) ? entry.changes : [];
       for (const change of changes) {
-        // The webhook metadata identifies the BUSINESS number that received this message.
-        // Never fall back to a global token for an unknown tenant phone_number_id.
         const incomingPhoneId = String(change?.value?.metadata?.phone_number_id || '').trim();
         if (!incomingPhoneId) {
           console.warn('[mirrorbot-whatsapp] Missing metadata.phone_number_id; skipping event.');
           continue;
         }
 
-        const workspace = await resolveWorkspaceByWhatsAppPhoneId(incomingPhoneId);
+        const resolved = await resolveConnectionByWhatsAppPhoneId(incomingPhoneId);
         const isConfiguredMirrorBookNumber = Boolean(
           fallbackWaPhoneId && incomingPhoneId === fallbackWaPhoneId && fallbackWaToken
         );
 
-        // A tenant must match the exact receiving phone_number_id. The server fallback
-        // is permitted only for MirrorBook's explicitly configured number.
-        if (!workspace && !isConfiguredMirrorBookNumber) {
+        // Strict tenant isolation: never borrow a global token for an unknown business number.
+        if (!resolved.ok && !isConfiguredMirrorBookNumber) {
           console.warn('[mirrorbot-whatsapp] No tenant owns incoming business number; skipping:', {
             phoneNumberId: incomingPhoneId,
-          });
-          continue;
-        }
-        if (workspace && (!workspace.autoReplyEnabled || !workspace.whatsapp.connected)) {
-          console.warn('[mirrorbot-whatsapp] Tenant auto-reply is disabled or WhatsApp is disconnected:', {
-            phoneNumberId: incomingPhoneId,
-            autoReplyEnabled: workspace.autoReplyEnabled,
-            whatsappConnected: workspace.whatsapp.connected,
+            reason: resolved.reason || 'route_not_found',
           });
           continue;
         }
 
-        const waToken = workspace?.whatsapp.accessToken ||
-          (isConfiguredMirrorBookNumber ? fallbackWaToken : '');
+        const workspace =
+          resolved.ok && resolved.workspace
+            ? resolved.workspace
+            : isConfiguredMirrorBookNumber
+              ? await getOwnerFallbackWorkspace()
+              : null;
+        const connection = resolved.ok ? resolved.connection : undefined;
+
+        if (workspace && !workspace.autoReplyEnabled) {
+          continue;
+        }
+
+        const waToken =
+          resolved.ok && resolved.accessToken
+            ? resolved.accessToken
+            : !resolved.ok && isConfiguredMirrorBookNumber
+              ? fallbackWaToken
+              : '';
         if (!waToken) {
           console.error('[mirrorbot-whatsapp] Missing access token for receiving business number:', {
             phoneNumberId: incomingPhoneId,
@@ -622,22 +1040,25 @@ export async function processMetaWebhookPost(params: {
           continue;
         }
 
+        const tenantUid = resolved.uid || workspace?.uid || 'owner_fallback';
+        const connectionId = connection?.connectionId;
+
         const business: MirrorBotBusinessContext = workspace
-          ? buildBusinessContextFromWorkspace(workspace)
-          : {
-              businessName: 'MirrorBook',
-              businessCategory: 'Business',
-              whatYouWorkWith: 'Customer support and inquiries.',
-              openingHours: '',
-              deliveryInfo: '',
-              codAvailable: true,
-              supportPhone: '',
-              botName: 'Mirror Bot',
-            };
+          ? buildTenantBusinessContext(workspace, 'whatsapp', connection)
+          : buildFallbackMirrorBookContext('whatsapp');
+
         const incoming = Array.isArray(change?.value?.messages) ? change.value.messages : [];
+        const contactsMap = new Map<string, string>();
+        if (Array.isArray(change?.value?.contacts)) {
+          for (const c of change.value.contacts) {
+            if (c?.wa_id && c?.profile?.name) {
+              contactsMap.set(String(c.wa_id), String(c.profile.name));
+            }
+          }
+        }
 
         for (const msg of incoming) {
-          const from = msg?.from;
+          const from = String(msg?.from || '').trim();
           if (!from) continue;
 
           let textBody = '';
@@ -652,55 +1073,135 @@ export async function processMetaWebhookPost(params: {
 
           if (!textBody && !image) continue;
 
-          // Deduplicate Meta webhook retries using the incoming WhatsApp message ID.
-          // Scope the key by the receiving business number to keep tenants isolated.
           const waMessageId = String(msg?.id || '').trim();
-          if (waMessageId) {
-            const claimed = await claimWebhookEvent(
-              `whatsapp:${incomingPhoneId}:${waMessageId}`,
-              { channel: 'whatsapp', pageId: incomingPhoneId }
-            );
-            if (!claimed) {
-              console.log('[mirrorbot-whatsapp] Skipping duplicate message event:', {
-                phoneNumberId: incomingPhoneId,
-              });
-              continue;
-            }
+          const waEventKey = waMessageId
+            ? `whatsapp:${incomingPhoneId}:${waMessageId}`
+            : `whatsapp:${incomingPhoneId}:${from}:${String(msg?.timestamp || '')}:${textBody.slice(0, 80)}`;
+          const claimed = await claimWebhookEvent(waEventKey, {
+            channel: 'whatsapp',
+            pageId: incomingPhoneId,
+            tenantUid,
+          });
+          if (!claimed) {
+            console.log('[mirrorbot-whatsapp] Skipping duplicate message event:', {
+              phoneNumberId: incomingPhoneId,
+            });
+            continue;
           }
 
-          const aiResult = await processMirrorBotChat(
+          const historyKey = `${tenantUid}:wa_${incomingPhoneId}`;
+          const history = getTenantConversationHistory(historyKey, 'whatsapp', from);
+
+          const aiResult = await runAiChat(
             {
               business,
               message: textBody,
               image,
-              history: [],
+              history,
+              fastWebhookMode: true,
             },
             params.clientIp
           );
           if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+            const errMsg = redactSensitiveTokens(
+              String(aiResult.data?.error || 'No reply returned')
+            ).slice(0, 240);
             console.error('[mirrorbot-whatsapp] AI reply generation failed:', {
               phoneNumberId: incomingPhoneId,
               status: aiResult.status,
-              error: String(aiResult.data?.error || aiResult.data?.message || 'No reply returned').slice(0, 240),
+              error: errMsg,
             });
+            await updateWebhookEventStatus(waEventKey, 'failed', errMsg);
             continue;
           }
-          if (aiResult.status === 200 && Array.isArray(aiResult.data.replies)) {
-            let delivered = false;
-            for (const replyText of aiResult.data.replies) {
-              const cleanReply = String(replyText || '').trim();
-              if (!cleanReply) continue;
-              const sent = await sendWhatsAppReply(String(from), cleanReply, waToken, incomingPhoneId);
-              delivered = delivered || sent;
-              if (!sent) {
-                deliveryFailed += 1;
-                console.error('[mirrorbot-whatsapp] Failed to send reply:', {
-                  phoneNumberId: incomingPhoneId,
-                  customer: String(from).slice(0, 24),
-                });
-              }
+
+          const sentReplies: string[] = [];
+          let lastError: MetaGraphSendResult | null = null;
+          for (const replyText of aiResult.data.replies) {
+            const cleanReply = String(replyText || '').trim();
+            if (!cleanReply) continue;
+            const sendRes = await sendWhatsAppReply(from, cleanReply, waToken, incomingPhoneId);
+            if (sendRes.ok) {
+              sentReplies.push(cleanReply);
+            } else {
+              deliveryFailed += 1;
+              lastError = sendRes;
+              await handleMetaTokenErrorIfNeeded({ uid: tenantUid, connectionId, sendResult: sendRes });
             }
-            if (delivered) handled += 1;
+          }
+
+          const senderName = contactsMap.get(from) || `WhatsApp (${from.slice(-4)})`;
+          if (sentReplies.length > 0) {
+            handled += 1;
+            appendTenantConversationHistory(
+              historyKey,
+              'whatsapp',
+              from,
+              textBody,
+              sentReplies,
+              Boolean(image)
+            );
+            await updateWebhookEventStatus(waEventKey, 'sent');
+            await recordReplyLog({
+              tenantUid,
+              connectionId,
+              externalId: incomingPhoneId,
+              channel: 'whatsapp',
+              senderId: from,
+              senderName,
+              customerMessage: textBody || '[Photo]',
+              hasImage: Boolean(image),
+              botReply: sentReplies.join(' '),
+              status: 'sent',
+            });
+            await recordDiagnosticEvent(
+              {
+                stage: 'REPLY_SEND_SUCCESS',
+                channel: 'whatsapp',
+                tenantUid,
+                connectionId,
+                externalId: incomingPhoneId,
+                pageId: incomingPhoneId,
+                eventId: waEventKey,
+                httpStatus: 200,
+                success: true,
+                detail: `WhatsApp reply sent for Phone ID ${incomingPhoneId}`,
+              },
+              false
+            );
+          } else if (lastError) {
+            await updateWebhookEventStatus(waEventKey, 'failed', lastError.errorMessage);
+            await recordReplyLog({
+              tenantUid,
+              connectionId,
+              externalId: incomingPhoneId,
+              channel: 'whatsapp',
+              senderId: from,
+              senderName,
+              customerMessage: textBody || '[Photo]',
+              hasImage: Boolean(image),
+              botReply: aiResult.data.replies.join(' '),
+              status: 'failed',
+              errorNote: lastError.errorMessage,
+            });
+            await recordDiagnosticEvent(
+              {
+                stage: 'REPLY_SEND_FAILED',
+                channel: 'whatsapp',
+                tenantUid,
+                connectionId,
+                externalId: incomingPhoneId,
+                pageId: incomingPhoneId,
+                eventId: waEventKey,
+                httpStatus: lastError.httpStatus,
+                success: false,
+                detail: `WhatsApp send failed: ${lastError.errorMessage || 'unknown'}`,
+                errorCode: lastError.errorCode,
+                errorSubcode: lastError.errorSubcode,
+                fbtraceId: lastError.fbtraceId,
+              },
+              true
+            );
           }
         }
       }

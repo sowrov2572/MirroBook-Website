@@ -637,9 +637,16 @@ export async function processMetaDiagnosticsPost(
         connectionId: targetConnectionId,
         uid: auth.caller.uid,
         updates: {
-          status: result.subscribed ? 'connected' : 'subscription_failed',
+          status:
+            result.httpStatus === 401 || result.errorCode === '190'
+              ? 'token_error'
+              : result.subscribed && result.messagesSubscribed
+                ? 'connected'
+                : 'webhook_error',
           lastError: result.subscribed
-            ? result.feedErrorMessage || ''
+            ? result.messagesSubscribed
+              ? result.feedErrorMessage || ''
+              : result.errorMessage || 'Messenger webhook (messages) not subscribed'
             : result.errorMessage || 'Page webhook subscription failed',
           webhookSubscription: {
             subscribed: result.subscribed,
@@ -718,7 +725,12 @@ export async function processMetaDiagnosticsPost(
       connectionId: targetConn.connectionId,
       uid: auth.caller.uid,
       updates: {
-        status: result.subscribed ? 'connected' : 'subscription_failed',
+        status:
+          result.httpStatus === 401 || result.errorCode === '190'
+            ? 'token_error'
+            : result.subscribed
+              ? 'connected'
+              : 'webhook_error',
         lastError: result.subscribed
           ? ''
           : result.errorMessage || 'WhatsApp WABA webhook subscription failed',

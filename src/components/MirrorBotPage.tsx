@@ -168,6 +168,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [syncingEnvWa, setSyncingEnvWa] = useState(false);
   const [resubscribingConnectionId, setResubscribingConnectionId] = useState<string | null>(null);
   const [disconnectingConnectionId, setDisconnectingConnectionId] = useState<string | null>(null);
+  const [togglingChannelKey, setTogglingChannelKey] = useState<string | null>(null);
 
   const lastHandledOAuthSigRef = useRef<string>('');
   const lastSyncedProfileSigRef = useRef<string>('');
@@ -861,10 +862,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     if (user && hasGmailAccess && auth.currentUser && typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const oauthStatus = urlParams.get('meta_oauth_status');
-      const oauthChannel = (urlParams.get('meta_oauth_channel') as MetaChannel) || 'whatsapp';
+      const oauthChannel = (urlParams.get('meta_oauth_channel') as MetaChannel) || 'facebook';
       const oauthSession = (urlParams.get('meta_oauth_session') || '').trim();
       const oauthCode = (urlParams.get('meta_oauth_code') || '').trim();
       const oauthError = (urlParams.get('meta_oauth_error') || '').trim();
+      const oauthWarning = (urlParams.get('meta_oauth_warning') || '').trim();
 
       if (oauthStatus) {
         const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
@@ -877,13 +879,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
             code: oauthCode || undefined,
             error: oauthError,
           });
-        } else if (oauthStatus === 'connected') {
+        } else if (oauthStatus === 'connected' || oauthStatus === 'connected_warning') {
           void (async () => {
             await fetchBackendStatus();
             await processOAuthPayload({
               type: 'MIRRORBOT_META_OAUTH_SUCCESS',
               channel: oauthChannel,
               autoConnected: true,
+              subscriptionWarning: oauthWarning || undefined,
             });
           })();
         } else if (oauthStatus === 'select' && oauthSession) {
@@ -1165,8 +1168,8 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     }
   };
 
-  const handleSelectPage = async (pageId: string) => {
-    if (!pendingSelection || !auth.currentUser) return;
+  const handleSelectPages = async (pageIds: string[]) => {
+    if (!pendingSelection || !auth.currentUser || pageIds.length === 0) return;
     setConnectingChannel(pendingSelection.channel);
     setNotice(null);
     try {
@@ -1175,15 +1178,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
-          action: 'connect_page',
+          action: 'connect_pages',
           sessionId: pendingSelection.sessionId,
-          pageId,
+          pageIds,
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         throw new Error(
-          data?.error || t('Could not connect Facebook Page.', 'ফেসবুক পেজ কানেক্ট করা যায়নি।')
+          data?.error || t('Could not connect selected Facebook Pages.', 'নির্বাচিত ফেসবুক পেজ কানেক্ট করা যায়নি।')
         );
       }
       if (data.workspace) {
@@ -1191,24 +1194,80 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         await persistSafeChannelMeta(data.workspace, 'facebook');
       }
       setPendingSelection(null);
+      const count = typeof data.connectedCount === 'number' ? data.connectedCount : pageIds.length;
       const pageWarn =
         typeof data.subscriptionWarning === 'string' && data.subscriptionWarning.trim()
           ? data.subscriptionWarning.trim()
+          : '';
+      const conflictNote =
+        Array.isArray(data.conflicts) && data.conflicts.length > 0
+          ? ` (${data.conflicts.length} skipped: already linked to another account)`
           : '';
       setNotice({
         type: pageWarn ? 'error' : 'success',
         text:
           pageWarn ||
-          t('Facebook Page & Messenger connected!', 'ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!'),
+          (count === 1
+            ? t(
+                `Facebook Page & Messenger connected!${conflictNote}`,
+                `ফেসবুক পেজ ও মেসেঞ্জার কানেক্ট হয়েছে!${conflictNote}`
+              )
+            : t(
+                `${count} Facebook Pages connected!${conflictNote}`,
+                `${count}টি ফেসবুক পেজ কানেক্ট হয়েছে!${conflictNote}`
+              )),
       });
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text: err?.message || t('Failed to connect Page.', 'পেজ কানেক্ট ব্যর্থ হয়েছে।'),
+        text: err?.message || t('Failed to connect selected Pages.', 'নির্বাচিত পেজ কানেক্ট ব্যর্থ হয়েছে।'),
       });
     } finally {
       setConnectingChannel(null);
     }
+  };
+
+  const handleTogglePageChannel = async (
+    connectionId: string,
+    field: 'messengerEnabled' | 'commentsEnabled',
+    enabled: boolean
+  ) => {
+    if (!auth.currentUser || !user?.uid || togglingChannelKey) return;
+    const key = `${connectionId}:${field}`;
+    setTogglingChannelKey(key);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/meta-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          action: 'toggle_connection_channels',
+          connectionId,
+          [field]: enabled,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.workspace) {
+        mergeBackendWorkspace(data.workspace, 'status');
+      } else {
+        setNotice({
+          type: 'error',
+          text: data?.error || t('Could not update Page setting.', 'পেজ সেটিং আপডেট করা যায়নি।'),
+        });
+      }
+    } catch {
+      setNotice({
+        type: 'error',
+        text: t('Network error while updating Page setting.', 'পেজ সেটিং আপডেট করার সময় নেটওয়ার্ক সমস্যা হয়েছে।'),
+      });
+    } finally {
+      setTogglingChannelKey(null);
+    }
+  };
+
+  const handleSelectPage = async (pageId: string) => {
+    await handleSelectPages([pageId]);
   };
 
   const handleSelectWhatsApp = async (phoneNumberId: string) => {
@@ -2617,12 +2676,15 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           connectingChannel={connectingChannel}
           resubscribingConnectionId={resubscribingConnectionId}
           disconnectingConnectionId={disconnectingConnectionId}
+          togglingChannelKey={togglingChannelKey}
           pendingSelection={pendingSelection}
           onCancelSelection={() => setPendingSelection(null)}
           onConnectChannel={handleConnectChannel}
           onDisconnect={handleDisconnect}
           onResubscribeConnection={handleResubscribeConnection}
+          onTogglePageChannel={handleTogglePageChannel}
           onSelectPage={handleSelectPage}
+          onSelectPages={handleSelectPages}
           onSelectWhatsApp={handleSelectWhatsApp}
           showDirectWaForm={showDirectWaForm}
           onToggleDirectWaForm={() => setShowDirectWaForm((prev) => !prev)}

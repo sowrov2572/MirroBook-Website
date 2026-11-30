@@ -6,11 +6,13 @@ import {
   getChannelRouteOwner,
   getGraphApiVersion,
   recordDiagnosticEvent,
+  redactSensitiveTokens,
   sanitizeOAuthReturnPath,
   subscribeFacebookPageWebhook,
   subscribeWhatsAppWabaWebhook,
   toSafeWorkspace,
   upsertChannelConnection,
+  type ConnectionStatus,
   type DiscoveredFacebookPage,
   type DiscoveredWhatsAppNumber,
 } from '../../_lib/metaStore.js';
@@ -335,18 +337,24 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
     const seenPageIds = new Set<string>();
     const whatsappNumbers: DiscoveredWhatsAppNumber[] = [];
 
-    // 3. Fetch ALL managed Facebook Pages (paginated up to 3 pages / 300 pages)
+    // 3. Fetch ALL managed Facebook Pages (paginated up to 10 batches / 1,000 Pages)
+    let fbGraphError = '';
     try {
       let nextUrl: string | null =
         `https://graph.facebook.com/${graphVersion}/me/accounts?fields=id,name,category,access_token&limit=100`;
       let pageBatches = 0;
-      while (nextUrl && pageBatches < 3) {
+      while (nextUrl && pageBatches < 10) {
         pageBatches += 1;
         const pagesRes = await fetch(nextUrl, {
           headers: { Authorization: `Bearer ${userAccessToken}` },
         });
         const pagesJson: any = await pagesRes.json().catch(() => null);
-        if (!pagesRes.ok || !Array.isArray(pagesJson?.data)) break;
+        if (!pagesRes.ok || !Array.isArray(pagesJson?.data)) {
+          if (!pagesRes.ok && !fbGraphError && pagesJson?.error?.message) {
+            fbGraphError = redactSensitiveTokens(String(pagesJson.error.message)).slice(0, 220);
+          }
+          break;
+        }
         for (const p of pagesJson.data) {
           const pid = String(p?.id || '').trim();
           if (pid && p?.access_token && !seenPageIds.has(pid)) {
@@ -365,8 +373,10 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
             ? pagesJson.paging.next
             : null;
       }
-    } catch {
-      // Ignore if WhatsApp-only scopes were granted
+    } catch (err: any) {
+      if (!fbGraphError && err?.message) {
+        fbGraphError = redactSensitiveTokens(String(err.message)).slice(0, 220);
+      }
     }
 
     // 4. Fetch WhatsApp Business Accounts & phone numbers
@@ -552,6 +562,42 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       })
     );
 
+    // No discovered Facebook Pages -> return clear error instead of silent empty picker
+    if (
+      (stateEntry.channel === 'facebook' || stateEntry.channel === 'messenger') &&
+      pages.length === 0
+    ) {
+      await recordDiagnosticEvent(
+        {
+          stage: 'CONNECTION_VALIDATED',
+          channel: 'system',
+          tenantUid: stateEntry.uid,
+          success: false,
+          detail: fbGraphError
+            ? `Facebook OAuth /me/accounts failed: ${fbGraphError}`
+            : 'Facebook OAuth returned 0 Pages (user did not grant access to any managed Facebook Page).',
+        },
+        true
+      );
+      const msg = fbGraphError
+        ? `Facebook Page লোড করা যায়নি: ${fbGraphError}`
+        : 'এই ফেসবুক অ্যাকাউন্ট থেকে কোনো Facebook Page পাওয়া যায়নি। লগইনের সময় আপনার যে পেজগুলো কানেক্ট করতে চান সেগুলো টিক দিয়ে সিলেক্ট করুন। (No Facebook Pages were returned. During Facebook Login, select the Pages you manage and grant permission.)';
+      return {
+        status: 200,
+        html: buildPopupHtml(
+          {
+            type: 'MIRRORBOT_META_OAUTH_ERROR',
+            channel: stateEntry.channel,
+            code: 'NO_FB_PAGES',
+            error: msg,
+          },
+          msg,
+          callbackOrigin,
+          returnPath
+        ),
+      };
+    }
+
     // Single discovered Facebook Page -> atomically connect (preserving any other Pages this user already connected!)
     if (
       (stateEntry.channel === 'facebook' || stateEntry.channel === 'messenger') &&
@@ -584,7 +630,12 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       ]);
 
       const nowIso = new Date().toISOString();
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const isTokenErr = subResult.httpStatus === 401 || subResult.errorCode === '190';
+      const status: ConnectionStatus = isTokenErr
+        ? 'token_error'
+        : subResult.subscribed && subResult.messagesSubscribed
+          ? 'connected'
+          : 'webhook_error';
 
       const { connection, workspace } = await upsertChannelConnection({
         uid: stateEntry.uid,
@@ -611,26 +662,31 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
           feedErrorMessage: subResult.feedErrorMessage,
           fbtraceId: subResult.fbtraceId,
         },
-        lastError: subResult.subscribed
-          ? subResult.feedSubscribed
-            ? ''
-            : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`
-          : subResult.errorMessage || 'Page webhook subscription failed.',
+        lastError: isTokenErr
+          ? subResult.errorMessage || 'Page access token was rejected by Meta (401/190). Please reconnect.'
+          : !subResult.subscribed
+            ? subResult.errorMessage || 'Page webhook subscription failed.'
+            : !subResult.messagesSubscribed
+              ? `Messenger webhook (messages) not subscribed: ${subResult.errorMessage || 'check pages_messaging permission'}`
+              : subResult.feedSubscribed
+                ? ''
+                : `Comments webhook (feed) not subscribed: ${subResult.feedErrorMessage || 'missing permission'}`,
       });
 
       await recordDiagnosticEvent(
         {
-          stage: subResult.subscribed ? 'WEBHOOK_VALIDATED' : 'REPLY_SEND_FAILED',
+          stage: status === 'connected' ? 'WEBHOOK_VALIDATED' : 'REPLY_SEND_FAILED',
           channel: 'system',
           tenantUid: stateEntry.uid,
           connectionId: connection.connectionId,
           externalId: page.id,
           pageId: page.id,
           httpStatus: subResult.httpStatus,
-          success: subResult.subscribed,
-          detail: subResult.subscribed
-            ? `Page subscribed via OAuth (${subResult.fields.join(', ')}${subResult.feedSubscribed ? '' : '; feed NOT subscribed'})`
-            : `OAuth Page webhook subscription failed: ${subResult.errorMessage || 'unknown'}`,
+          success: status === 'connected',
+          detail:
+            status === 'connected'
+              ? `Page subscribed via OAuth (${subResult.fields.join(', ')}${subResult.feedSubscribed ? '' : '; feed NOT subscribed'})`
+              : `OAuth Page webhook status=${status}: ${subResult.errorMessage || 'unknown'}`,
           errorCode: subResult.errorCode,
           errorSubcode: subResult.errorSubcode,
           fbtraceId: subResult.fbtraceId,
@@ -638,8 +694,12 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         true
       );
 
-      if (!subResult.subscribed) {
+      if (isTokenErr) {
+        subscriptionWarning = `Page saved, but Meta rejected the Page token (${subResult.errorCode || subResult.httpStatus}). Please reconnect this Page.`;
+      } else if (!subResult.subscribed) {
         subscriptionWarning = `Page saved, but webhook subscription failed: ${subResult.errorMessage || 'Check Meta permissions and click Retry Webhook.'}`;
+      } else if (!subResult.messagesSubscribed) {
+        subscriptionWarning = `Page saved, but Messenger webhook (messages) could not subscribe: ${subResult.errorMessage || 'Check pages_messaging permission and click Retry Webhook.'}`;
       } else if (!subResult.feedSubscribed) {
         subscriptionWarning = `Messenger is active, but Page comment webhook (feed) could not subscribe: ${subResult.feedErrorMessage || 'Check feed permission in Meta App.'}`;
       }
@@ -702,7 +762,12 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         inspectTokenMetadata(wa.accessToken, appId, appSecret, graphVersion),
       ]);
       const nowIso = new Date().toISOString();
-      const status = subResult.subscribed ? 'connected' : 'subscription_failed';
+      const isWaTokenErr = subResult.httpStatus === 401 || subResult.errorCode === '190';
+      const status: ConnectionStatus = isWaTokenErr
+        ? 'token_error'
+        : subResult.subscribed
+          ? 'connected'
+          : 'webhook_error';
 
       const { connection, workspace } = await upsertChannelConnection({
         uid: stateEntry.uid,

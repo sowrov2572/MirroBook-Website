@@ -13,6 +13,42 @@ import {
 export type { MirrorBotAiPersonality, MirrorBotBusinessIdentity };
 
 export type MetaChannelType = 'facebook' | 'messenger' | 'whatsapp';
+export type PersistedChannelKind = 'facebook_page' | 'whatsapp';
+export type ConnectionStatus =
+  | 'connected'
+  | 'pending'
+  | 'webhook_error'
+  | 'token_error'
+  | 'subscription_failed'
+  | 'error'
+  | 'disconnected';
+
+export class ChannelOwnershipConflictError extends Error {
+  readonly code: 'PAGE_ALREADY_CONNECTED' | 'WA_ALREADY_CONNECTED';
+  readonly ownerUid: string;
+
+  constructor(channel: PersistedChannelKind, ownerUid: string, message?: string) {
+    const defaultMsg =
+      channel === 'whatsapp'
+        ? 'এই হোয়াটসঅ্যাপ নম্বরটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি নম্বর চেষ্টা করুন। (This WhatsApp number is already connected to another Mirror Bot account.)'
+        : 'এই ফেসবুক পেজটি ইতিমধ্যেই অন্য একটি Mirror Bot অ্যাকাউন্টে কানেক্ট করা আছে। অনুগ্রহ করে অন্য একটি পেজ চেষ্টা করুন। (This Facebook Page is already connected to another Mirror Bot account.)';
+    super(message || defaultMsg);
+    this.name = 'ChannelOwnershipConflictError';
+    this.code = channel === 'whatsapp' ? 'WA_ALREADY_CONNECTED' : 'PAGE_ALREADY_CONNECTED';
+    this.ownerUid = ownerUid;
+  }
+}
+
+export class PersistenceUnavailableError extends Error {
+  readonly code = 'PERSISTENCE_UNAVAILABLE';
+
+  constructor(
+    message = 'Persistent Firestore storage is currently unavailable. Please configure FIREBASE_SERVICE_ACCOUNT_KEY (or Firebase Admin credentials) and try again.'
+  ) {
+    super(message);
+    this.name = 'PersistenceUnavailableError';
+  }
+}
 
 export interface DiscoveredFacebookPage {
   id: string;
@@ -64,6 +100,81 @@ export interface MirrorBotKnowledgeItem {
   createdAt: string;
 }
 
+export interface ChannelWebhookSubscriptionInfo {
+  subscribed: boolean;
+  fields: string[];
+  messagesSubscribed?: boolean;
+  feedSubscribed?: boolean;
+  checkedAt: string;
+  httpStatus?: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  feedErrorMessage?: string;
+  fbtraceId?: string;
+}
+
+export interface MirrorBotChannelConnection {
+  connectionId: string;
+  uid: string;
+  channel: PersistedChannelKind;
+  externalId: string;
+  displayName: string;
+  category?: string;
+  wabaId?: string;
+  displayPhone?: string;
+  secretRef: string;
+  status: ConnectionStatus;
+  messengerEnabled?: boolean;
+  commentsEnabled?: boolean;
+  webhookSubscription?: ChannelWebhookSubscriptionInfo;
+  tokenExpiresAt?: string;
+  grantedScopes?: string[];
+  lastError?: string;
+  createdAt: string;
+  connectedAt: string;
+  updatedAt: string;
+  disconnectedAt?: string;
+}
+
+export interface SafeFacebookPageConnection {
+  connectionId: string;
+  pageId: string;
+  pageName: string;
+  pageCategory: string;
+  status: ConnectionStatus;
+  connected: boolean;
+  messengerEnabled: boolean;
+  commentsEnabled: boolean;
+  webhookSubscribed: boolean;
+  messagesSubscribed: boolean;
+  feedSubscribed: boolean;
+  subscribedFields: string[];
+  createdAt: string;
+  connectedAt: string;
+  updatedAt: string;
+  tokenExpiresAt?: string;
+  lastError?: string;
+  feedErrorMessage?: string;
+}
+
+export interface SafeWhatsAppConnection {
+  connectionId: string;
+  wabaId: string;
+  wabaName: string;
+  phoneNumberId: string;
+  displayPhone: string;
+  verifiedName: string;
+  status: ConnectionStatus;
+  connected: boolean;
+  webhookSubscribed: boolean;
+  createdAt: string;
+  connectedAt: string;
+  updatedAt: string;
+  tokenExpiresAt?: string;
+  lastError?: string;
+}
+
 export interface MirrorBotWorkspaceRecord {
   uid: string;
   activatedInVault: boolean;
@@ -81,6 +192,8 @@ export interface MirrorBotWorkspaceRecord {
   businessIdentity: MirrorBotBusinessIdentity;
   aiPersonality: MirrorBotAiPersonality;
   updatedAt: string;
+  facebookPages: MirrorBotChannelConnection[];
+  whatsappAccounts: MirrorBotChannelConnection[];
   facebookPage: {
     connected: boolean;
     pageId: string;
@@ -125,6 +238,8 @@ export interface SafeMirrorBotWorkspace {
   businessIdentity: MirrorBotBusinessIdentity;
   aiPersonality: MirrorBotAiPersonality;
   updatedAt: string;
+  facebookPages: SafeFacebookPageConnection[];
+  whatsappAccounts: SafeWhatsAppConnection[];
   facebookPage: {
     connected: boolean;
     pageId: string;
@@ -150,19 +265,64 @@ export interface SafeMirrorBotWorkspace {
   };
 }
 
+export interface ResolvedChannelRouteResult {
+  ok: boolean;
+  reason?:
+    | 'firestore_unavailable'
+    | 'route_not_found'
+    | 'connection_not_found'
+    | 'connection_disconnected'
+    | 'token_error'
+    | 'ownership_mismatch'
+    | 'token_missing';
+  uid?: string;
+  connection?: MirrorBotChannelConnection;
+  workspace?: MirrorBotWorkspaceRecord;
+  accessToken?: string;
+}
+
+const CONNECTIONS_COLLECTION = 'mirrorbot_channel_connections';
 const SECRETS_COLLECTION = 'mirrorbot_channel_secrets';
 const ROUTES_COLLECTION = 'mirrorbot_channel_routes';
+const WORKSPACES_COLLECTION = 'mirrorbot_workspaces';
 const REPLY_LOGS_COLLECTION = 'mirrorbot_reply_logs';
 const DIAGNOSTICS_COLLECTION = 'mirrorbot_diagnostics';
 const WEBHOOK_DEDUP_COLLECTION = 'mirrorbot_webhook_dedup';
+const OAUTH_SESSIONS_COLLECTION = 'mirrorbot_oauth_sessions';
+
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
-const WORKSPACE_CACHE_TTL_MS = 60 * 1000; // 60 seconds when Firestore Admin is active
+const WORKSPACE_CACHE_TTL_MS = 30 * 1000; // 30 seconds
 const DEDUP_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const HISTORY_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_HISTORY_TURNS = 8;
 const MAX_REPLY_LOGS_PER_TENANT = 50;
 const MAX_DIAGNOSTIC_EVENTS = 100;
+
+export function makeConnectionId(channel: PersistedChannelKind, externalId: string): string {
+  const cleanId = String(externalId || '').trim();
+  const prefix = channel === 'whatsapp' ? 'wa' : 'fb';
+  return `${prefix}_${cleanId}`;
+}
+
+export function makeCanonicalRouteKey(channel: PersistedChannelKind, externalId: string): string {
+  const cleanId = String(externalId || '').trim();
+  return `${channel}:${cleanId}`;
+}
+
+function makeLegacyRouteKey(channel: PersistedChannelKind, externalId: string): string {
+  const cleanId = String(externalId || '').trim();
+  return channel === 'whatsapp' ? `wa_${cleanId}` : `page_${cleanId}`;
+}
+
+export function redactSensitiveTokens(input?: string): string {
+  const str = String(input || '');
+  if (!str) return '';
+  return str
+    .replace(/EAA[A-Za-z0-9_-]{12,}/g, '[REDACTED_TOKEN]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/access_token=[^&\s"']+/gi, 'access_token=[REDACTED_TOKEN]');
+}
 
 export function getGraphApiVersion(): string {
   const raw = (process.env.GRAPH_API_VERSION || 'v21.0').trim().replace(/^\/+|\/+$/g, '');
@@ -231,11 +391,18 @@ function stripUndefinedDeep<T>(value: T): T {
 export type DiagnosticStage =
   | 'WEBHOOK_RECEIVED'
   | 'WEBHOOK_VALIDATED'
+  | 'TENANT_RESOLVED'
+  | 'CONNECTION_VALIDATED'
   | 'MESSAGE_EXTRACTED'
   | 'CUSTOMER_IDENTIFIED'
   | 'KNOWLEDGE_BASE_LOADED'
+  | 'AI_REQUEST_STARTED'
+  | 'AI_RESPONSE_RECEIVED'
   | 'GEMINI_REQUEST_STARTED'
   | 'GEMINI_RESPONSE_RECEIVED'
+  | 'REPLY_SEND_STARTED'
+  | 'REPLY_SEND_SUCCESS'
+  | 'REPLY_SEND_FAILED'
   | 'MESSENGER_SEND_STARTED'
   | 'MESSENGER_SEND_SUCCESS'
   | 'MESSAGE_PROCESSING_FAILED';
@@ -245,8 +412,13 @@ export interface MirrorBotDiagnosticEvent {
   timestamp: string;
   stage: DiagnosticStage;
   channel: 'messenger' | 'facebook_comment' | 'whatsapp' | 'system';
+  tenantUid?: string;
+  connectionId?: string;
+  externalId?: string;
   eventId?: string;
+  commentId?: string;
   pageId?: string;
+  httpStatus?: number;
   success: boolean;
   durationMs?: number;
   detail?: string;
@@ -257,7 +429,20 @@ export interface MirrorBotDiagnosticEvent {
 
 export interface PageSubscriptionResult {
   subscribed: boolean;
+  messagesSubscribed: boolean;
+  feedSubscribed: boolean;
   fields: string[];
+  httpStatus?: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  feedErrorMessage?: string;
+  fbtraceId?: string;
+}
+
+export interface WabaSubscriptionResult {
+  subscribed: boolean;
+  wabaId: string;
   httpStatus?: number;
   errorCode?: string;
   errorSubcode?: string;
@@ -265,6 +450,71 @@ export interface PageSubscriptionResult {
   fbtraceId?: string;
 }
 
+async function postPageSubscribedApps(
+  version: string,
+  pageId: string,
+  token: string,
+  fields: string[]
+): Promise<{
+  ok: boolean;
+  httpStatus?: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  fbtraceId?: string;
+}> {
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/subscribed_apps`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ subscribed_fields: fields }),
+      }
+    );
+    const json: any = await res.json().catch(() => null);
+    if (res.ok && json?.success !== false) {
+      return { ok: true, httpStatus: res.status };
+    }
+    return {
+      ok: false,
+      httpStatus: res.status,
+      errorCode: json?.error?.code !== undefined ? String(json.error.code) : undefined,
+      errorSubcode:
+        json?.error?.error_subcode !== undefined ? String(json.error.error_subcode) : undefined,
+      errorMessage: redactSensitiveTokens(
+        typeof json?.error?.message === 'string'
+          ? json.error.message.slice(0, 240)
+          : `HTTP ${res.status}`
+      ),
+      fbtraceId: typeof json?.error?.fbtrace_id === 'string' ? json.error.fbtrace_id : undefined,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      errorMessage: redactSensitiveTokens(
+        err?.message || 'Network error calling Meta subscribed_apps.'
+      ).slice(0, 240),
+    };
+  }
+}
+
+/**
+ * Subscribes Messenger events (`messages`, `messaging_postbacks`) and Page Feed/Comment events (`feed`)
+ * cleanly and tracks their status independently.
+ *
+ * Because Meta Graph API's POST /{page-id}/subscribed_apps replaces the entire subscribed_fields list:
+ * 1. First subscribes Messenger (`messages`, `messaging_postbacks`) to establish true Messenger status.
+ * 2. If Messenger succeeded, subscribes combined (`messages`, `messaging_postbacks`, `feed`).
+ *    - If combined succeeds -> BOTH messagesSubscribed & feedSubscribed are true.
+ *    - If combined fails -> Messenger remains active on Meta (`messagesSubscribed: true`, `feedSubscribed: false`)
+ *      and `feedErrorMessage` captures the exact Meta error without clobbering Messenger.
+ * 3. If Messenger failed, attempts `['feed']` alone so Comments can still activate independently
+ *    (`messagesSubscribed: false`, `feedSubscribed: true`) without falsely marking Messenger active.
+ */
 export async function subscribeFacebookPageWebhook(
   pageId: string,
   pageAccessToken: string
@@ -275,71 +525,146 @@ export async function subscribeFacebookPageWebhook(
   if (!cleanPageId || !cleanToken) {
     return {
       subscribed: false,
+      messagesSubscribed: false,
+      feedSubscribed: false,
       fields: [],
       errorMessage: 'Missing pageId or Page Access Token.',
     };
   }
 
-  const attempts: string[][] = [
-    ['messages', 'messaging_postbacks', 'feed'],
-    ['messages', 'messaging_postbacks'],
-  ];
+  const messengerFields = ['messages', 'messaging_postbacks'];
+  const allFields = ['messages', 'messaging_postbacks', 'feed'];
 
-  let lastResult: PageSubscriptionResult = {
-    subscribed: false,
-    fields: [],
-    errorMessage: 'Subscription request failed.',
-  };
+  const msgRes = await postPageSubscribedApps(version, cleanPageId, cleanToken, messengerFields);
 
-  for (const fields of attempts) {
-    try {
-      const res = await fetch(
-        `https://graph.facebook.com/${version}/${encodeURIComponent(cleanPageId)}/subscribed_apps`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cleanToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ subscribed_fields: fields }),
-        }
-      );
-      const json: any = await res.json().catch(() => null);
-      if (res.ok && json?.success !== false) {
-        return {
-          subscribed: true,
-          fields,
-          httpStatus: res.status,
-        };
-      }
-      lastResult = {
-        subscribed: false,
-        fields,
-        httpStatus: res.status,
-        errorCode: json?.error?.code !== undefined ? String(json.error.code) : undefined,
-        errorSubcode:
-          json?.error?.error_subcode !== undefined ? String(json.error.error_subcode) : undefined,
-        errorMessage:
-          typeof json?.error?.message === 'string'
-            ? json.error.message.slice(0, 240)
-            : `HTTP ${res.status}`,
-        fbtraceId: typeof json?.error?.fbtrace_id === 'string' ? json.error.fbtrace_id : undefined,
-      };
-      console.error('[metaStore] Page webhook subscription attempt failed:', {
-        pageId: cleanPageId,
-        fields,
-        ...lastResult,
-      });
-    } catch (err: any) {
-      lastResult = {
-        subscribed: false,
-        fields,
-        errorMessage: err?.message || 'Network error calling Meta subscribed_apps.',
+  if (msgRes.ok) {
+    const combinedRes = await postPageSubscribedApps(version, cleanPageId, cleanToken, allFields);
+    if (combinedRes.ok) {
+      return {
+        subscribed: true,
+        messagesSubscribed: true,
+        feedSubscribed: true,
+        fields: allFields,
+        httpStatus: combinedRes.httpStatus,
       };
     }
+
+    // Messenger subscription succeeded, but adding `feed` failed.
+    // Re-confirm Messenger fields remain active without reporting feed as active.
+    console.warn('[metaStore] Page feed webhook subscription failed while Messenger succeeded:', {
+      pageId: cleanPageId,
+      httpStatus: combinedRes.httpStatus,
+      errorCode: combinedRes.errorCode,
+      errorMessage: combinedRes.errorMessage,
+    });
+    return {
+      subscribed: true,
+      messagesSubscribed: true,
+      feedSubscribed: false,
+      fields: messengerFields,
+      httpStatus: msgRes.httpStatus,
+      errorCode: combinedRes.errorCode,
+      errorSubcode: combinedRes.errorSubcode,
+      feedErrorMessage: combinedRes.errorMessage || 'Feed/comment subscription failed.',
+      fbtraceId: combinedRes.fbtraceId,
+    };
   }
 
-  return lastResult;
+  // Messenger failed — independently test `feed` subscription so Comments aren't blocked if Messenger failed.
+  const feedOnlyRes = await postPageSubscribedApps(version, cleanPageId, cleanToken, ['feed']);
+  if (feedOnlyRes.ok) {
+    return {
+      subscribed: true,
+      messagesSubscribed: false,
+      feedSubscribed: true,
+      fields: ['feed'],
+      httpStatus: feedOnlyRes.httpStatus,
+      errorCode: msgRes.errorCode,
+      errorSubcode: msgRes.errorSubcode,
+      errorMessage: msgRes.errorMessage || 'Messenger webhook subscription failed.',
+      fbtraceId: msgRes.fbtraceId,
+    };
+  }
+
+  return {
+    subscribed: false,
+    messagesSubscribed: false,
+    feedSubscribed: false,
+    fields: [],
+    httpStatus: msgRes.httpStatus || feedOnlyRes.httpStatus,
+    errorCode: msgRes.errorCode || feedOnlyRes.errorCode,
+    errorSubcode: msgRes.errorSubcode || feedOnlyRes.errorSubcode,
+    errorMessage: msgRes.errorMessage || 'Page webhook subscription failed.',
+    feedErrorMessage: feedOnlyRes.errorMessage || 'Page feed webhook subscription failed.',
+    fbtraceId: msgRes.fbtraceId || feedOnlyRes.fbtraceId,
+  };
+}
+
+export async function subscribeWhatsAppWabaWebhook(
+  wabaId: string,
+  accessToken: string
+): Promise<WabaSubscriptionResult> {
+  const cleanWabaId = String(wabaId || '').trim();
+  const cleanToken = String(accessToken || '').trim();
+  if (!cleanWabaId) {
+    return {
+      subscribed: false,
+      wabaId: '',
+      errorMessage:
+        'WABA ID was not provided; provide your WhatsApp Business Account (WABA) ID to auto-subscribe webhooks.',
+    };
+  }
+  if (!cleanToken) {
+    return {
+      subscribed: false,
+      wabaId: cleanWabaId,
+      errorMessage: 'Missing WhatsApp access token.',
+    };
+  }
+
+  const version = getGraphApiVersion();
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(cleanWabaId)}/subscribed_apps`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
+    const json: any = await res.json().catch(() => null);
+    if (res.ok && json?.success !== false) {
+      return {
+        subscribed: true,
+        wabaId: cleanWabaId,
+        httpStatus: res.status,
+      };
+    }
+    return {
+      subscribed: false,
+      wabaId: cleanWabaId,
+      httpStatus: res.status,
+      errorCode: json?.error?.code !== undefined ? String(json.error.code) : undefined,
+      errorSubcode:
+        json?.error?.error_subcode !== undefined ? String(json.error.error_subcode) : undefined,
+      errorMessage: redactSensitiveTokens(
+        typeof json?.error?.message === 'string'
+          ? json.error.message.slice(0, 240)
+          : `HTTP ${res.status}`
+      ),
+      fbtraceId: typeof json?.error?.fbtrace_id === 'string' ? json.error.fbtrace_id : undefined,
+    };
+  } catch (err: any) {
+    return {
+      subscribed: false,
+      wabaId: cleanWabaId,
+      errorMessage: redactSensitiveTokens(
+        err?.message || 'Network error subscribing WABA webhook.'
+      ).slice(0, 240),
+    };
+  }
 }
 
 export type ReplyLogChannel = 'messenger' | 'facebook_comment' | 'whatsapp' | 'web_test';
@@ -347,6 +672,8 @@ export type ReplyLogChannel = 'messenger' | 'facebook_comment' | 'whatsapp' | 'w
 export interface MirrorBotReplyLogEntry {
   id: string;
   tenantUid: string;
+  connectionId?: string;
+  externalId?: string;
   channel: ReplyLogChannel;
   senderId: string;
   senderName: string;
@@ -381,6 +708,25 @@ const tenantConversations = new Map<
 >();
 const replyLogsByTenant = new Map<string, MirrorBotReplyLogEntry[]>();
 let diagnosticEventsBuffer: MirrorBotDiagnosticEvent[] = [];
+const consumedStateNonces = new Map<string, number>();
+const migratedLegacyUids = new Set<string>();
+
+/**
+ * Resets all in-memory caches (for deterministic cold-start simulation in tests).
+ */
+export function resetMetaStoreMemoryCaches(): void {
+  oauthStates.clear();
+  oauthSessions.clear();
+  workspacesByUid.clear();
+  pageRouteToUid.clear();
+  whatsappRouteToUid.clear();
+  seenWebhookEvents.clear();
+  tenantConversations.clear();
+  replyLogsByTenant.clear();
+  diagnosticEventsBuffer = [];
+  consumedStateNonces.clear();
+  migratedLegacyUids.clear();
+}
 
 function mergeDiagnosticEvents(lists: MirrorBotDiagnosticEvent[][]): MirrorBotDiagnosticEvent[] {
   const byId = new Map<string, MirrorBotDiagnosticEvent>();
@@ -405,11 +751,17 @@ export async function recordDiagnosticEvent(
     timestamp: event.timestamp || new Date().toISOString(),
     stage: event.stage,
     channel: event.channel,
+    tenantUid: event.tenantUid ? String(event.tenantUid).slice(0, 128) : undefined,
+    connectionId: event.connectionId ? String(event.connectionId).slice(0, 128) : undefined,
+    externalId: event.externalId ? String(event.externalId).slice(0, 80) : undefined,
     eventId: event.eventId ? String(event.eventId).slice(0, 120) : undefined,
+    commentId: event.commentId ? String(event.commentId).slice(0, 120) : undefined,
     pageId: event.pageId ? String(event.pageId).slice(0, 64) : undefined,
+    httpStatus: typeof event.httpStatus === 'number' ? event.httpStatus : undefined,
     success: Boolean(event.success),
-    durationMs: typeof event.durationMs === 'number' ? Math.max(0, Math.round(event.durationMs)) : undefined,
-    detail: event.detail ? String(event.detail).slice(0, 260) : undefined,
+    durationMs:
+      typeof event.durationMs === 'number' ? Math.max(0, Math.round(event.durationMs)) : undefined,
+    detail: event.detail ? redactSensitiveTokens(event.detail).slice(0, 260) : undefined,
     errorCode: event.errorCode ? String(event.errorCode).slice(0, 40) : undefined,
     errorSubcode: event.errorSubcode ? String(event.errorSubcode).slice(0, 40) : undefined,
     fbtraceId: event.fbtraceId ? String(event.fbtraceId).slice(0, 80) : undefined,
@@ -417,14 +769,16 @@ export async function recordDiagnosticEvent(
 
   diagnosticEventsBuffer = mergeDiagnosticEvents([[normalized], diagnosticEventsBuffer]);
 
-  // Structured server log (zero secrets / tokens / PII)
   console.log(
     '[mirrorbot-diag]',
     JSON.stringify({
       stage: normalized.stage,
       channel: normalized.channel,
+      tenantUid: normalized.tenantUid,
+      connectionId: normalized.connectionId,
       pageId: normalized.pageId,
       eventId: normalized.eventId,
+      httpStatus: normalized.httpStatus,
       success: normalized.success,
       durationMs: normalized.durationMs,
       detail: normalized.detail,
@@ -434,11 +788,12 @@ export async function recordDiagnosticEvent(
     })
   );
 
-  // Persist terminal/critical stages (or when explicitly requested) to Firestore for cross-instance Admin Diagnostics
   const shouldPersist =
     persistImmediately ||
     normalized.stage === 'WEBHOOK_RECEIVED' ||
     normalized.stage === 'MESSENGER_SEND_SUCCESS' ||
+    normalized.stage === 'REPLY_SEND_SUCCESS' ||
+    normalized.stage === 'REPLY_SEND_FAILED' ||
     normalized.stage === 'MESSAGE_PROCESSING_FAILED';
 
   if (shouldPersist && isFirebaseAdminConfigured()) {
@@ -504,6 +859,8 @@ export async function recordReplyLog(
   const normalized: MirrorBotReplyLogEntry = {
     id: entry.id || `rep_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
     tenantUid,
+    connectionId: entry.connectionId ? String(entry.connectionId).trim().slice(0, 128) : undefined,
+    externalId: entry.externalId ? String(entry.externalId).trim().slice(0, 80) : undefined,
     channel: entry.channel,
     senderId: String(entry.senderId || '').trim().slice(0, 120),
     senderName: String(entry.senderName || 'Customer').trim().slice(0, 120),
@@ -511,7 +868,9 @@ export async function recordReplyLog(
     hasImage: Boolean(entry.hasImage),
     botReply: String(entry.botReply || '').trim().slice(0, 800),
     status: entry.status === 'failed' ? 'failed' : 'sent',
-    errorNote: entry.errorNote ? String(entry.errorNote).trim().slice(0, 200) : undefined,
+    errorNote: entry.errorNote
+      ? redactSensitiveTokens(String(entry.errorNote).trim()).slice(0, 200)
+      : undefined,
     createdAt: entry.createdAt || new Date().toISOString(),
   };
 
@@ -715,7 +1074,7 @@ export function markWebhookEventProcessed(eventKey: string): boolean {
   }
   const prev = seenWebhookEvents.get(key);
   if (prev && now - prev < DEDUP_TTL_MS) {
-    return false; // Duplicate webhook delivery
+    return false;
   }
   seenWebhookEvents.set(key, now);
   return true;
@@ -725,13 +1084,9 @@ function hashDedupKey(eventKey: string): string {
   return crypto.createHash('sha256').update(eventKey, 'utf8').digest('hex').slice(0, 40);
 }
 
-/**
- * Cross-instance deduplication guard backed by both local memory and Firestore
- * so Meta webhook retries across Vercel serverless cold starts never trigger duplicate replies.
- */
 export async function claimWebhookEvent(
   eventKey: string,
-  meta?: { channel?: string; pageId?: string }
+  meta?: { channel?: string; pageId?: string; tenantUid?: string }
 ): Promise<boolean> {
   const key = String(eventKey || '').trim();
   if (!key) return true;
@@ -748,7 +1103,6 @@ export async function claimWebhookEvent(
         const existing = await tx.get(WEBHOOK_DEDUP_COLLECTION, docId);
         if (existing && typeof existing.claimedAtMs === 'number') {
           const ageMs = now - existing.claimedAtMs;
-          // Block duplicates within TTL window (processing or completed)
           if (ageMs < DEDUP_TTL_MS) {
             return false;
           }
@@ -757,6 +1111,7 @@ export async function claimWebhookEvent(
           docId,
           channel: meta?.channel || 'messenger',
           pageId: meta?.pageId || '',
+          tenantUid: meta?.tenantUid || '',
           status: 'processing',
           claimedAtMs: now,
           updatedAt: new Date(now).toISOString(),
@@ -765,7 +1120,6 @@ export async function claimWebhookEvent(
       });
       return claimed;
     } catch {
-      // Fail-open to in-memory dedup if Firestore transaction is temporarily unavailable
       return true;
     }
   }
@@ -785,11 +1139,11 @@ export async function updateWebhookEventStatus(
     const docId = `dedup_${hashDedupKey(key)}`;
     await store.setDoc(WEBHOOK_DEDUP_COLLECTION, docId, {
       status,
-      note: note ? String(note).slice(0, 200) : '',
+      note: note ? redactSensitiveTokens(note).slice(0, 200) : '',
       updatedAt: new Date().toISOString(),
     });
   } catch {
-    // Non-fatal status tracking update
+    // Non-fatal
   }
 }
 
@@ -933,6 +1287,8 @@ export function createEmptyWorkspace(uid: string): MirrorBotWorkspaceRecord {
     },
     aiPersonality: { ...DEFAULT_AI_PERSONALITY },
     updatedAt: new Date().toISOString(),
+    facebookPages: [],
+    whatsappAccounts: [],
     facebookPage: {
       connected: false,
       pageId: '',
@@ -981,8 +1337,6 @@ export function isGmailCaller(caller: VerifiedFirebaseToken | null): boolean {
   return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com');
 }
 
-const OAUTH_SESSIONS_COLLECTION = 'mirrorbot_oauth_sessions';
-const consumedStateNonces = new Map<string, number>();
 const ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
 
 function getStateSigningSecret(): string {
@@ -1004,19 +1358,42 @@ export function resolveAppBaseUrl(requestOrigin?: string): string {
     /^https:\/\//i.test(cleanOrigin) &&
     !/^https:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(cleanOrigin)
   ) {
-    return cleanOrigin;
+    try {
+      const parsed = new URL(cleanOrigin);
+      return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+      // ignore invalid header origin
+    }
   }
   const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
     return envUrl;
   }
   if (cleanOrigin && /^https?:\/\//i.test(cleanOrigin)) {
-    return cleanOrigin;
+    try {
+      const parsed = new URL(cleanOrigin);
+      return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+      // ignore invalid origin
+    }
   }
   return 'https://mirrorbook.site';
 }
 
 export function resolveMetaCallbackUrl(requestOrigin?: string): string {
+  const explicitRedirect = (
+    process.env.META_OAUTH_REDIRECT_URI ||
+    process.env.META_REDIRECT_URI ||
+    ''
+  ).trim();
+  if (explicitRedirect && /^https?:\/\/.+/i.test(explicitRedirect)) {
+    try {
+      const parsed = new URL(explicitRedirect);
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      // fall through to computed origin
+    }
+  }
   return `${resolveAppBaseUrl(requestOrigin)}/api/mirrorbot/meta-callback`;
 }
 
@@ -1062,14 +1439,12 @@ export function consumeOAuthState(state: string): MetaOAuthStateEntry | null {
   if (!state) return null;
   const now = Date.now();
 
-  // Clean expired consumed nonces
   for (const [nonce, ts] of consumedStateNonces.entries()) {
     if (now - ts > STATE_TTL_MS) {
       consumedStateNonces.delete(nonce);
     }
   }
 
-  // Fast path: in-memory state (local dev / warm serverless instance)
   const memEntry = oauthStates.get(state) || null;
   if (memEntry) {
     oauthStates.delete(state);
@@ -1077,7 +1452,6 @@ export function consumeOAuthState(state: string): MetaOAuthStateEntry | null {
     return memEntry;
   }
 
-  // Stateless HMAC-signed state verification (works across Vercel serverless cold starts)
   const parts = state.split('.');
   if (parts.length !== 2) return null;
   const [encodedPayload, providedSig] = parts;
@@ -1209,11 +1583,438 @@ export async function getOAuthSession(sessionId: string): Promise<MetaOAuthSessi
   return null;
 }
 
+function normalizeConnectionStatus(raw: unknown): ConnectionStatus {
+  const val = String(raw || '').trim().toLowerCase();
+  if (
+    val === 'connected' ||
+    val === 'pending' ||
+    val === 'webhook_error' ||
+    val === 'token_error' ||
+    val === 'subscription_failed' ||
+    val === 'error' ||
+    val === 'disconnected'
+  ) {
+    return val;
+  }
+  return 'connected';
+}
+
+function normalizeConnectionDoc(raw: Record<string, any>): MirrorBotChannelConnection | null {
+  const uid = String(raw?.uid || '').trim();
+  const externalId = String(raw?.externalId || raw?.pageId || raw?.phoneNumberId || '').trim();
+  const rawChannel = String(raw?.channel || '').trim();
+  const channel: PersistedChannelKind =
+    rawChannel === 'whatsapp' ? 'whatsapp' : 'facebook_page';
+  if (!uid || !externalId) return null;
+
+  const connectionId = String(raw?.connectionId || makeConnectionId(channel, externalId)).trim();
+  const nowIso = new Date().toISOString();
+  const createdAt = String(raw?.createdAt || raw?.connectedAt || raw?.updatedAt || nowIso);
+  const connectedAt = String(raw?.connectedAt || createdAt);
+  const updatedAt = String(raw?.updatedAt || connectedAt);
+  const sub = raw?.webhookSubscription && typeof raw.webhookSubscription === 'object'
+    ? {
+        subscribed: Boolean(raw.webhookSubscription.subscribed),
+        fields: Array.isArray(raw.webhookSubscription.fields)
+          ? raw.webhookSubscription.fields.map((f: unknown) => String(f)).filter(Boolean)
+          : [],
+        messagesSubscribed:
+          typeof raw.webhookSubscription.messagesSubscribed === 'boolean'
+            ? raw.webhookSubscription.messagesSubscribed
+            : Array.isArray(raw.webhookSubscription.fields)
+              ? raw.webhookSubscription.fields.includes('messages')
+              : Boolean(raw.webhookSubscription.subscribed),
+        feedSubscribed:
+          typeof raw.webhookSubscription.feedSubscribed === 'boolean'
+            ? raw.webhookSubscription.feedSubscribed
+            : Array.isArray(raw.webhookSubscription.fields)
+              ? raw.webhookSubscription.fields.includes('feed')
+              : false,
+        checkedAt: String(raw.webhookSubscription.checkedAt || updatedAt),
+        httpStatus:
+          typeof raw.webhookSubscription.httpStatus === 'number'
+            ? raw.webhookSubscription.httpStatus
+            : undefined,
+        errorCode:
+          raw.webhookSubscription.errorCode !== undefined
+            ? String(raw.webhookSubscription.errorCode)
+            : undefined,
+        errorSubcode:
+          raw.webhookSubscription.errorSubcode !== undefined
+            ? String(raw.webhookSubscription.errorSubcode)
+            : undefined,
+        errorMessage:
+          typeof raw.webhookSubscription.errorMessage === 'string'
+            ? redactSensitiveTokens(raw.webhookSubscription.errorMessage)
+            : undefined,
+        feedErrorMessage:
+          typeof raw.webhookSubscription.feedErrorMessage === 'string'
+            ? redactSensitiveTokens(raw.webhookSubscription.feedErrorMessage)
+            : undefined,
+        fbtraceId:
+          typeof raw.webhookSubscription.fbtraceId === 'string'
+            ? raw.webhookSubscription.fbtraceId
+            : undefined,
+      }
+    : undefined;
+
+  return {
+    connectionId,
+    uid,
+    channel,
+    externalId,
+    displayName: String(
+      raw?.displayName || raw?.pageName || raw?.verifiedName || raw?.displayPhone || externalId
+    ).trim(),
+    category: typeof raw?.category === 'string' ? raw.category : typeof raw?.pageCategory === 'string' ? raw.pageCategory : '',
+    wabaId: typeof raw?.wabaId === 'string' ? raw.wabaId.trim() : '',
+    displayPhone: typeof raw?.displayPhone === 'string' ? raw.displayPhone.trim() : '',
+    secretRef: String(raw?.secretRef || connectionId).trim(),
+    status: normalizeConnectionStatus(raw?.status),
+    messengerEnabled:
+      channel === 'facebook_page' ? raw?.messengerEnabled !== false : undefined,
+    commentsEnabled:
+      channel === 'facebook_page' ? raw?.commentsEnabled !== false : undefined,
+    webhookSubscription: sub,
+    tokenExpiresAt: typeof raw?.tokenExpiresAt === 'string' ? raw.tokenExpiresAt : undefined,
+    grantedScopes: Array.isArray(raw?.grantedScopes)
+      ? raw.grantedScopes.map((s: unknown) => String(s)).filter(Boolean)
+      : undefined,
+    lastError:
+      typeof raw?.lastError === 'string' ? redactSensitiveTokens(raw.lastError) : '',
+    createdAt,
+    connectedAt,
+    updatedAt,
+    disconnectedAt: typeof raw?.disconnectedAt === 'string' ? raw.disconnectedAt : undefined,
+  };
+}
+
+export async function listConnectionsForUid(uid: string): Promise<MirrorBotChannelConnection[]> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !isFirebaseAdminConfigured()) return [];
+
+  try {
+    const store = createFirebaseAdminStore();
+    const docs = await store.queryDocs(CONNECTIONS_COLLECTION, 'uid', cleanUid, 200);
+    const out: MirrorBotChannelConnection[] = [];
+    for (const d of docs) {
+      const normalized = normalizeConnectionDoc(d);
+      if (normalized) out.push(normalized);
+    }
+    return out.sort((a, b) => (b.connectedAt || '').localeCompare(a.connectedAt || ''));
+  } catch (err: any) {
+    console.error('[metaStore] Failed to list connections for uid:', err?.message || err);
+    return [];
+  }
+}
+
+export async function getConnectionSecretToken(secretRefOrConnId: string): Promise<string | null> {
+  const cleanRef = String(secretRefOrConnId || '').trim();
+  if (!cleanRef || !isFirebaseAdminConfigured()) return null;
+
+  try {
+    const store = createFirebaseAdminStore();
+    const doc = await store.getDoc(SECRETS_COLLECTION, cleanRef);
+    if (!doc) return null;
+    const rawToken =
+      typeof doc.accessTokenEnc === 'string'
+        ? doc.accessTokenEnc
+        : typeof doc.accessToken === 'string'
+          ? doc.accessToken
+          : '';
+    const decrypted = decryptSecretToken(rawToken);
+    return decrypted || null;
+  } catch {
+    return null;
+  }
+}
+
+function applyConnectionsToWorkspaceSummary(
+  baseRecord: MirrorBotWorkspaceRecord,
+  connections: MirrorBotChannelConnection[]
+): MirrorBotWorkspaceRecord {
+  const fbConns = connections.filter((c) => c.channel === 'facebook_page');
+  const waConns = connections.filter((c) => c.channel === 'whatsapp');
+
+  const activeFb = fbConns.filter((c) => c.status !== 'disconnected');
+  const activeWa = waConns.filter((c) => c.status !== 'disconnected');
+
+  const primaryFb = activeFb[0];
+  const primaryWa = activeWa[0];
+
+  const hasAnyActiveFb = activeFb.length > 0;
+  const hasAnyActiveMessenger = activeFb.some(
+    (c) =>
+      c.messengerEnabled !== false &&
+      c.status !== 'token_error' &&
+      (c.webhookSubscription?.messagesSubscribed ?? c.webhookSubscription?.subscribed ?? true)
+  );
+  const hasAnyActiveWa = activeWa.length > 0;
+
+  return {
+    ...baseRecord,
+    facebookPages: fbConns,
+    whatsappAccounts: waConns,
+    facebookPage: hasAnyActiveFb
+      ? {
+          connected: true,
+          pageId: primaryFb.externalId,
+          pageName: primaryFb.displayName,
+          pageCategory: primaryFb.category || '',
+          connectedAt: primaryFb.connectedAt,
+          webhookSubscribed: Boolean(primaryFb.webhookSubscription?.subscribed),
+          pageAccessToken: baseRecord.facebookPage.pageAccessToken,
+        }
+      : fbConns.length > 0
+        ? {
+            connected: false,
+            pageId: '',
+            pageName: '',
+            pageCategory: '',
+            connectedAt: '',
+            webhookSubscribed: false,
+          }
+        : baseRecord.facebookPage,
+    messenger: hasAnyActiveFb
+      ? {
+          connected: hasAnyActiveMessenger,
+          pageId: primaryFb.externalId,
+          pageName: primaryFb.displayName,
+          connectedAt: primaryFb.connectedAt,
+          webhookSubscribed: Boolean(
+            primaryFb.webhookSubscription?.messagesSubscribed ??
+              primaryFb.webhookSubscription?.subscribed
+          ),
+        }
+      : fbConns.length > 0
+        ? {
+            connected: false,
+            pageId: '',
+            pageName: '',
+            connectedAt: '',
+            webhookSubscribed: false,
+          }
+        : baseRecord.messenger,
+    whatsapp: hasAnyActiveWa
+      ? {
+          connected: true,
+          wabaId: primaryWa.wabaId || '',
+          phoneNumberId: primaryWa.externalId,
+          displayPhone: primaryWa.displayPhone || primaryWa.externalId,
+          verifiedName: primaryWa.displayName || primaryWa.displayPhone || 'WhatsApp Business',
+          connectedAt: primaryWa.connectedAt,
+          accessToken: baseRecord.whatsapp.accessToken,
+        }
+      : waConns.length > 0
+        ? {
+            connected: false,
+            wabaId: '',
+            phoneNumberId: '',
+            displayPhone: '',
+            verifiedName: '',
+            connectedAt: '',
+          }
+        : baseRecord.whatsapp,
+  };
+}
+
+/**
+ * Safe, idempotent migration helper: promotes any legacy single-Page or legacy WhatsApp record
+ * from `mirrorbot_channel_secrets/{uid}` into the multi-connection collections
+ * (`mirrorbot_channel_connections`, `mirrorbot_channel_secrets/{connId}`, `mirrorbot_channel_routes`)
+ * WITHOUT deleting legacy fields or overwriting existing multi-Page connections.
+ */
+export async function migrateLegacyConnectionsForUid(
+  uid: string,
+  legacyDoc?: MirrorBotWorkspaceRecord
+): Promise<MirrorBotChannelConnection[]> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid === 'owner_fallback' || !isFirebaseAdminConfigured()) {
+    return [];
+  }
+
+  const store = createFirebaseAdminStore();
+  let existingConns = await listConnectionsForUid(cleanUid);
+  const existingIds = new Set(existingConns.map((c) => c.connectionId));
+
+  let record = legacyDoc;
+  if (!record) {
+    const rawDoc = await store.getDoc(SECRETS_COLLECTION, cleanUid);
+    if (!rawDoc) return existingConns;
+    record = hydrateRecord(cleanUid, rawDoc);
+  }
+
+  const nowIso = new Date().toISOString();
+
+  // 1. Migrate legacy single Facebook Page if connected & not yet represented in mirrorbot_channel_connections
+  if (
+    record.facebookPage.connected &&
+    record.facebookPage.pageId &&
+    record.facebookPage.pageAccessToken
+  ) {
+    const connId = makeConnectionId('facebook_page', record.facebookPage.pageId);
+    if (!existingIds.has(connId)) {
+      try {
+        const canonicalKey = makeCanonicalRouteKey('facebook_page', record.facebookPage.pageId);
+        const legacyKey = makeLegacyRouteKey('facebook_page', record.facebookPage.pageId);
+        const encryptedToken = encryptSecretToken(record.facebookPage.pageAccessToken) || '';
+        const migratedConn: MirrorBotChannelConnection = {
+          connectionId: connId,
+          uid: cleanUid,
+          channel: 'facebook_page',
+          externalId: record.facebookPage.pageId,
+          displayName: record.facebookPage.pageName || record.facebookPage.pageId,
+          category: record.facebookPage.pageCategory || '',
+          secretRef: connId,
+          status: record.facebookPage.webhookSubscribed ? 'connected' : 'webhook_error',
+          messengerEnabled: record.messenger.connected !== false,
+          commentsEnabled: true,
+          webhookSubscription: {
+            subscribed: Boolean(record.facebookPage.webhookSubscribed),
+            fields: record.facebookPage.webhookSubscribed
+              ? ['messages', 'messaging_postbacks', 'feed']
+              : [],
+            messagesSubscribed: Boolean(
+              record.messenger.webhookSubscribed ?? record.facebookPage.webhookSubscribed
+            ),
+            feedSubscribed: Boolean(record.facebookPage.webhookSubscribed),
+            checkedAt: record.facebookPage.connectedAt || nowIso,
+          },
+          lastError: '',
+          createdAt: record.facebookPage.connectedAt || nowIso,
+          connectedAt: record.facebookPage.connectedAt || nowIso,
+          updatedAt: nowIso,
+        };
+
+        await store.runTransaction(async (tx) => {
+          const existingConnDoc = await tx.get(CONNECTIONS_COLLECTION, connId);
+          if (existingConnDoc) return; // Already migrated concurrently — idempotent
+          const existingRoute = await tx.get(ROUTES_COLLECTION, canonicalKey);
+          if (existingRoute && existingRoute.uid && existingRoute.uid !== cleanUid) {
+            return; // Owned by another tenant — never hijack
+          }
+          tx.set(CONNECTIONS_COLLECTION, connId, stripUndefinedDeep(migratedConn));
+          tx.set(SECRETS_COLLECTION, connId, {
+            connectionId: connId,
+            uid: cleanUid,
+            channel: 'facebook_page',
+            externalId: record.facebookPage.pageId,
+            accessTokenEnc: encryptedToken,
+            updatedAt: nowIso,
+          });
+          tx.set(ROUTES_COLLECTION, canonicalKey, {
+            routeKey: canonicalKey,
+            uid: cleanUid,
+            connectionId: connId,
+            channel: 'facebook_page',
+            externalId: record.facebookPage.pageId,
+            updatedAt: nowIso,
+          });
+          tx.set(ROUTES_COLLECTION, legacyKey, {
+            routeKey: legacyKey,
+            uid: cleanUid,
+            connectionId: connId,
+            channel: 'facebook_page',
+            externalId: record.facebookPage.pageId,
+            updatedAt: nowIso,
+          });
+        });
+        existingIds.add(connId);
+        existingConns = [migratedConn, ...existingConns];
+      } catch (err: any) {
+        console.warn('[metaStore] Legacy Facebook Page migration skipped:', err?.message || err);
+      }
+    }
+  }
+
+  // 2. Migrate legacy WhatsApp connection if connected & not yet represented
+  if (
+    record.whatsapp.connected &&
+    record.whatsapp.phoneNumberId &&
+    record.whatsapp.accessToken
+  ) {
+    const connId = makeConnectionId('whatsapp', record.whatsapp.phoneNumberId);
+    if (!existingIds.has(connId)) {
+      try {
+        const canonicalKey = makeCanonicalRouteKey('whatsapp', record.whatsapp.phoneNumberId);
+        const legacyKey = makeLegacyRouteKey('whatsapp', record.whatsapp.phoneNumberId);
+        const encryptedToken = encryptSecretToken(record.whatsapp.accessToken) || '';
+        const migratedWa: MirrorBotChannelConnection = {
+          connectionId: connId,
+          uid: cleanUid,
+          channel: 'whatsapp',
+          externalId: record.whatsapp.phoneNumberId,
+          wabaId: record.whatsapp.wabaId || '',
+          displayName:
+            record.whatsapp.verifiedName ||
+            record.whatsapp.displayPhone ||
+            record.whatsapp.phoneNumberId,
+          displayPhone: record.whatsapp.displayPhone || record.whatsapp.phoneNumberId,
+          secretRef: connId,
+          status: 'connected',
+          webhookSubscription: {
+            subscribed: true,
+            fields: ['messages'],
+            messagesSubscribed: true,
+            checkedAt: record.whatsapp.connectedAt || nowIso,
+          },
+          lastError: '',
+          createdAt: record.whatsapp.connectedAt || nowIso,
+          connectedAt: record.whatsapp.connectedAt || nowIso,
+          updatedAt: nowIso,
+        };
+
+        await store.runTransaction(async (tx) => {
+          const existingConnDoc = await tx.get(CONNECTIONS_COLLECTION, connId);
+          if (existingConnDoc) return;
+          const existingRoute = await tx.get(ROUTES_COLLECTION, canonicalKey);
+          if (existingRoute && existingRoute.uid && existingRoute.uid !== cleanUid) {
+            return;
+          }
+          tx.set(CONNECTIONS_COLLECTION, connId, stripUndefinedDeep(migratedWa));
+          tx.set(SECRETS_COLLECTION, connId, {
+            connectionId: connId,
+            uid: cleanUid,
+            channel: 'whatsapp',
+            externalId: record.whatsapp.phoneNumberId,
+            accessTokenEnc: encryptedToken,
+            updatedAt: nowIso,
+          });
+          tx.set(ROUTES_COLLECTION, canonicalKey, {
+            routeKey: canonicalKey,
+            uid: cleanUid,
+            connectionId: connId,
+            channel: 'whatsapp',
+            externalId: record.whatsapp.phoneNumberId,
+            updatedAt: nowIso,
+          });
+          tx.set(ROUTES_COLLECTION, legacyKey, {
+            routeKey: legacyKey,
+            uid: cleanUid,
+            connectionId: connId,
+            channel: 'whatsapp',
+            externalId: record.whatsapp.phoneNumberId,
+            updatedAt: nowIso,
+          });
+        });
+        existingIds.add(connId);
+        existingConns = [migratedWa, ...existingConns];
+      } catch (err: any) {
+        console.warn('[metaStore] Legacy WhatsApp migration skipped:', err?.message || err);
+      }
+    }
+  }
+
+  migratedLegacyUids.add(cleanUid);
+  return existingConns;
+}
+
 function hydrateRecord(uid: string, doc: Record<string, any>): MirrorBotWorkspaceRecord {
   const base = createEmptyWorkspace(uid);
   const rawFb = doc.facebookPage || {};
   const rawWa = doc.whatsapp || {};
-  const topWebsiteUrl = typeof doc.websiteUrl === 'string' ? doc.websiteUrl.trim().slice(0, 300) : '';
+  const topWebsiteUrl =
+    typeof doc.websiteUrl === 'string' ? doc.websiteUrl.trim().slice(0, 300) : '';
   const topBusinessName =
     typeof doc.businessName === 'string' && doc.businessName.trim()
       ? doc.businessName.trim().slice(0, 100)
@@ -1256,6 +2057,8 @@ function hydrateRecord(uid: string, doc: Record<string, any>): MirrorBotWorkspac
         : 0,
     businessIdentity,
     aiPersonality,
+    facebookPages: Array.isArray(doc.facebookPages) ? doc.facebookPages : [],
+    whatsappAccounts: Array.isArray(doc.whatsappAccounts) ? doc.whatsappAccounts : [],
     facebookPage: {
       ...base.facebookPage,
       ...rawFb,
@@ -1273,31 +2076,70 @@ function hydrateRecord(uid: string, doc: Record<string, any>): MirrorBotWorkspac
   };
 }
 
-export async function getWorkspaceByUid(uid: string): Promise<MirrorBotWorkspaceRecord> {
+export async function getWorkspaceByUid(
+  uid: string,
+  options: { bypassCache?: boolean } = {}
+): Promise<MirrorBotWorkspaceRecord> {
   const now = Date.now();
   const cached = workspacesByUid.get(uid);
   const adminReady = isFirebaseAdminConfigured();
-  if (cached && (!adminReady || now - cached.cachedAt < WORKSPACE_CACHE_TTL_MS)) {
+  if (
+    !options.bypassCache &&
+    cached &&
+    (!adminReady || now - cached.cachedAt < WORKSPACE_CACHE_TTL_MS)
+  ) {
     return cached.record;
   }
 
   if (adminReady) {
     try {
       const store = createFirebaseAdminStore();
-      const doc = await store.getDoc(SECRETS_COLLECTION, uid);
-      if (doc) {
-        const hydrated = hydrateRecord(uid, doc);
-        workspacesByUid.set(uid, { record: hydrated, cachedAt: now });
-        if (hydrated.facebookPage.connected && hydrated.facebookPage.pageId) {
-          pageRouteToUid.set(hydrated.facebookPage.pageId, uid);
+      const [secretDoc, vaultDoc] = await Promise.all([
+        store.getDoc(SECRETS_COLLECTION, uid),
+        uid !== 'owner_fallback' ? store.getDoc(WORKSPACES_COLLECTION, uid) : Promise.resolve(null),
+      ]);
+
+      // Merge safe business profile / knowledge from mirrorbot_workspaces if secrets doc is missing or older
+      const mergedDoc: Record<string, any> = {
+        ...(vaultDoc || {}),
+        ...(secretDoc || {}),
+      };
+      if (vaultDoc && secretDoc) {
+        if (!secretDoc.knowledgeText && vaultDoc.knowledgeText) {
+          mergedDoc.knowledgeText = vaultDoc.knowledgeText;
         }
-        if (hydrated.whatsapp.connected && hydrated.whatsapp.phoneNumberId) {
-          whatsappRouteToUid.set(hydrated.whatsapp.phoneNumberId, uid);
+        if (
+          (!Array.isArray(secretDoc.knowledgeItems) || secretDoc.knowledgeItems.length === 0) &&
+          Array.isArray(vaultDoc.knowledgeItems) &&
+          vaultDoc.knowledgeItems.length > 0
+        ) {
+          mergedDoc.knowledgeItems = vaultDoc.knowledgeItems;
         }
-        return hydrated;
       }
-    } catch {
-      // Fallback cleanly to in-memory workspace
+
+      let hydrated =
+        secretDoc || vaultDoc ? hydrateRecord(uid, mergedDoc) : createEmptyWorkspace(uid);
+
+      // Lazily & idempotently migrate legacy single-Page / WhatsApp records into multi-connection store
+      let connections: MirrorBotChannelConnection[];
+      if (uid !== 'owner_fallback' && !migratedLegacyUids.has(uid)) {
+        connections = await migrateLegacyConnectionsForUid(uid, hydrated);
+      } else {
+        connections = await listConnectionsForUid(uid);
+      }
+
+      hydrated = applyConnectionsToWorkspaceSummary(hydrated, connections);
+
+      workspacesByUid.set(uid, { record: hydrated, cachedAt: now });
+      for (const c of connections) {
+        if (c.status !== 'disconnected') {
+          if (c.channel === 'facebook_page') pageRouteToUid.set(c.externalId, uid);
+          if (c.channel === 'whatsapp') whatsappRouteToUid.set(c.externalId, uid);
+        }
+      }
+      return hydrated;
+    } catch (err: any) {
+      console.error('[metaStore] Failed to load workspace from Firestore:', err?.message || err);
     }
   }
 
@@ -1307,6 +2149,66 @@ export async function getWorkspaceByUid(uid: string): Promise<MirrorBotWorkspace
   return fresh;
 }
 
+async function syncWorkspaceSummaryToVaultDoc(
+  uid: string,
+  record: MirrorBotWorkspaceRecord
+): Promise<void> {
+  if (!uid || uid === 'owner_fallback' || !isFirebaseAdminConfigured()) return;
+  const store = createFirebaseAdminStore();
+  const syncedIdentity = sanitizeBusinessIdentity(record.businessIdentity, {
+    businessName: record.businessName,
+    websiteUrl: record.websiteUrl,
+    botName: record.botName,
+  });
+  const activePages = (record.facebookPages || []).filter((c) => c.status !== 'disconnected');
+  const activeWa = (record.whatsappAccounts || []).filter((c) => c.status !== 'disconnected');
+  const primaryFb = activePages[0];
+  const primaryWa = activeWa[0];
+
+  await store.setDoc(
+    WORKSPACES_COLLECTION,
+    uid,
+    stripUndefinedDeep({
+      uid,
+      activatedInVault: true,
+      businessName: String(syncedIdentity.businessName || record.businessName || '').slice(0, 100),
+      botName: String(syncedIdentity.botName || record.botName || 'AI Assistant').slice(0, 50),
+      autoReplyEnabled: record.autoReplyEnabled,
+      facebookPageConnected: Boolean(activePages.length > 0 || record.facebookPage.connected),
+      facebookPageId: String(primaryFb?.externalId || record.facebookPage.pageId || '').slice(0, 64),
+      facebookPageName: String(primaryFb?.displayName || record.facebookPage.pageName || '').slice(
+        0,
+        120
+      ),
+      connectedFacebookPageCount: activePages.length,
+      messengerConnected: Boolean(
+        activePages.some((c) => c.messengerEnabled !== false && c.status !== 'token_error') ||
+          record.messenger.connected
+      ),
+      whatsappConnected: Boolean(activeWa.length > 0 || record.whatsapp.connected),
+      whatsappPhoneId: String(primaryWa?.externalId || record.whatsapp.phoneNumberId || '').slice(
+        0,
+        64
+      ),
+      whatsappDisplayPhone: String(
+        primaryWa?.displayPhone ||
+          primaryWa?.displayName ||
+          record.whatsapp.displayPhone ||
+          record.whatsapp.verifiedName ||
+          ''
+      ).slice(0, 60),
+      connectedWhatsAppCount: activeWa.length,
+      websiteUrl: String(record.websiteUrl || '').slice(0, 300),
+      websiteKnowledgeText: String(record.websiteKnowledgeText || '').slice(0, 10000),
+      websiteImportedAt: String(record.websiteImportedAt || '').slice(0, 64),
+      websitePagesCrawled: Math.max(0, Math.min(20, Math.round(record.websitePagesCrawled || 0))),
+      businessIdentity: syncedIdentity,
+      aiPersonality: sanitizeAiPersonality(record.aiPersonality),
+      updatedAt: record.updatedAt,
+    })
+  );
+}
+
 export async function getChannelRouteOwner(
   type: 'page' | 'wa',
   channelId: string
@@ -1314,247 +2216,722 @@ export async function getChannelRouteOwner(
   const cleanId = String(channelId || '').trim();
   if (!cleanId) return null;
 
-  const memMap = type === 'page' ? pageRouteToUid : whatsappRouteToUid;
-  let ownerUid = memMap.get(cleanId) || '';
-
-  if (!ownerUid && isFirebaseAdminConfigured()) {
-    try {
-      const store = createFirebaseAdminStore();
-      const routeDoc = await store.getDoc(ROUTES_COLLECTION, `${type}_${cleanId}`);
-      if (routeDoc && typeof routeDoc.uid === 'string' && routeDoc.uid.trim()) {
-        ownerUid = routeDoc.uid.trim();
-        memMap.set(cleanId, ownerUid);
-      }
-    } catch {
-      // Fallback to in-memory scan below
-    }
-  }
-
-  if (ownerUid) {
-    const ws = await getWorkspaceByUid(ownerUid);
-    const stillActive =
-      type === 'page'
-        ? (ws.facebookPage.connected && ws.facebookPage.pageId === cleanId) ||
-          (ws.messenger.connected && ws.messenger.pageId === cleanId)
-        : ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId;
-    if (stillActive) return ownerUid;
-    memMap.delete(cleanId);
-    return null;
-  }
-
-  for (const { record: ws } of workspacesByUid.values()) {
-    const match =
-      type === 'page'
-        ? (ws.facebookPage.connected && ws.facebookPage.pageId === cleanId) ||
-          (ws.messenger.connected && ws.messenger.pageId === cleanId)
-        : ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId;
-    if (match) {
-      memMap.set(cleanId, ws.uid);
-      return ws.uid;
-    }
-  }
-
-  return null;
-}
-
-export async function registerChannelRoute(
-  type: 'page' | 'wa',
-  channelId: string,
-  uid: string
-): Promise<void> {
-  const cleanId = String(channelId || '').trim();
-  if (!cleanId || !uid) return;
-
-  if (type === 'page') {
-    pageRouteToUid.set(cleanId, uid);
-  } else {
-    whatsappRouteToUid.set(cleanId, uid);
-  }
+  const channelKind: PersistedChannelKind = type === 'wa' ? 'whatsapp' : 'facebook_page';
+  const canonicalKey = makeCanonicalRouteKey(channelKind, cleanId);
+  const legacyKey = makeLegacyRouteKey(channelKind, cleanId);
+  const connId = makeConnectionId(channelKind, cleanId);
 
   if (isFirebaseAdminConfigured()) {
     try {
       const store = createFirebaseAdminStore();
-      const routeKey = `${type}_${cleanId}`;
-      await store.setDoc(ROUTES_COLLECTION, routeKey, {
-        routeKey,
-        uid,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Non-fatal in local preview
-    }
-  }
-}
+      const [canonicalRoute, legacyRoute, connDoc] = await Promise.all([
+        store.getDoc(ROUTES_COLLECTION, canonicalKey),
+        store.getDoc(ROUTES_COLLECTION, legacyKey),
+        store.getDoc(CONNECTIONS_COLLECTION, connId),
+      ]);
 
-export async function unregisterChannelRoute(
-  type: 'page' | 'wa',
-  channelId: string
-): Promise<void> {
-  const cleanId = String(channelId || '').trim();
-  if (!cleanId) return;
-
-  if (type === 'page') {
-    pageRouteToUid.delete(cleanId);
-  } else {
-    whatsappRouteToUid.delete(cleanId);
-  }
-
-  if (isFirebaseAdminConfigured()) {
-    try {
-      const store = createFirebaseAdminStore();
-      const routeKey = `${type}_${cleanId}`;
-      await store.setDoc(ROUTES_COLLECTION, routeKey, {
-        routeKey,
-        uid: '',
-        updatedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Non-fatal
-    }
-  }
-}
-
-export async function resolveWorkspaceByPageId(
-  pageId: string
-): Promise<MirrorBotWorkspaceRecord | null> {
-  const cleanId = String(pageId || '').trim();
-  if (!cleanId) return null;
-
-  let uid = pageRouteToUid.get(cleanId) || '';
-
-  if (!uid && isFirebaseAdminConfigured()) {
-    try {
-      const store = createFirebaseAdminStore();
-      const routeDoc = await store.getDoc(ROUTES_COLLECTION, `page_${cleanId}`);
-      if (routeDoc && typeof routeDoc.uid === 'string' && routeDoc.uid.trim()) {
-        uid = routeDoc.uid.trim();
-        pageRouteToUid.set(cleanId, uid);
+      const conn = connDoc ? normalizeConnectionDoc(connDoc) : null;
+      if (conn && conn.status !== 'disconnected') {
+        return conn.uid;
       }
+
+      const routeUid = String(canonicalRoute?.uid || legacyRoute?.uid || '').trim();
+      if (routeUid) {
+        if (conn && conn.status === 'disconnected') {
+          return null;
+        }
+        const ws = await getWorkspaceByUid(routeUid, { bypassCache: true });
+        const hasConn =
+          channelKind === 'facebook_page'
+            ? ws.facebookPages.some((c) => c.externalId === cleanId && c.status !== 'disconnected') ||
+              (ws.facebookPage.connected && ws.facebookPage.pageId === cleanId)
+            : ws.whatsappAccounts.some((c) => c.externalId === cleanId && c.status !== 'disconnected') ||
+              (ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId);
+        if (hasConn) return routeUid;
+      }
+      return null;
     } catch {
       // Fallback below
     }
   }
 
-  if (uid) {
-    const ws = await getWorkspaceByUid(uid);
-    // Strict tenant-isolation check: confirm this workspace actually owns this pageId
-    if (
-      (ws.facebookPage.connected && ws.facebookPage.pageId === cleanId) ||
-      (ws.messenger.connected && ws.messenger.pageId === cleanId)
-    ) {
-      return ws;
-    }
-    pageRouteToUid.delete(cleanId);
-    return null;
-  }
-
-  // In-memory scan fallback
-  for (const { record: ws } of workspacesByUid.values()) {
-    if (
-      (ws.facebookPage.connected && ws.facebookPage.pageId === cleanId) ||
-      (ws.messenger.connected && ws.messenger.pageId === cleanId)
-    ) {
-      pageRouteToUid.set(cleanId, ws.uid);
-      return ws;
-    }
-  }
-
-  return null;
+  const memMap = type === 'page' ? pageRouteToUid : whatsappRouteToUid;
+  return memMap.get(cleanId) || null;
 }
 
+export async function upsertChannelConnection(params: {
+  uid: string;
+  channel: PersistedChannelKind;
+  externalId: string;
+  displayName: string;
+  category?: string;
+  wabaId?: string;
+  displayPhone?: string;
+  accessToken: string;
+  status: ConnectionStatus;
+  tokenExpiresAt?: string;
+  grantedScopes?: string[];
+  messengerEnabled?: boolean;
+  commentsEnabled?: boolean;
+  webhookSubscription?: ChannelWebhookSubscriptionInfo;
+  lastError?: string;
+}): Promise<{ connection: MirrorBotChannelConnection; workspace: MirrorBotWorkspaceRecord }> {
+  const uid = String(params.uid || '').trim();
+  const externalId = String(params.externalId || '').trim();
+  const accessToken = String(params.accessToken || '').trim();
+  if (!uid || !externalId || !accessToken) {
+    throw new Error('Missing uid, externalId, or accessToken for channel connection.');
+  }
+  if (!isFirebaseAdminConfigured()) {
+    throw new PersistenceUnavailableError();
+  }
+
+  const store = createFirebaseAdminStore();
+  const connectionId = makeConnectionId(params.channel, externalId);
+  const canonicalKey = makeCanonicalRouteKey(params.channel, externalId);
+  const legacyKey = makeLegacyRouteKey(params.channel, externalId);
+  const nowIso = new Date().toISOString();
+  const encryptedToken = encryptSecretToken(accessToken) || '';
+
+  let savedConnection!: MirrorBotChannelConnection;
+
+  try {
+    await store.runTransaction(async (tx) => {
+      const [existingCanonical, existingLegacy, existingConnRaw] = await Promise.all([
+        tx.get(ROUTES_COLLECTION, canonicalKey),
+        tx.get(ROUTES_COLLECTION, legacyKey),
+        tx.get(CONNECTIONS_COLLECTION, connectionId),
+      ]);
+
+      const existingConn = existingConnRaw ? normalizeConnectionDoc(existingConnRaw) : null;
+
+      // Strict atomic ownership lock: never let another user hijack an active Page or WhatsApp number
+      const activeOwnerFromConn =
+        existingConn && existingConn.status !== 'disconnected' ? existingConn.uid : '';
+      const activeOwnerFromRoute = String(
+        existingCanonical?.uid || existingLegacy?.uid || ''
+      ).trim();
+
+      if (activeOwnerFromConn && activeOwnerFromConn !== uid) {
+        throw new ChannelOwnershipConflictError(params.channel, activeOwnerFromConn);
+      }
+      if (
+        activeOwnerFromRoute &&
+        activeOwnerFromRoute !== uid &&
+        (!existingConn || existingConn.status !== 'disconnected')
+      ) {
+        throw new ChannelOwnershipConflictError(params.channel, activeOwnerFromRoute);
+      }
+
+      const prevCreatedAt =
+        existingConn && existingConn.uid === uid && existingConn.createdAt
+          ? existingConn.createdAt
+          : nowIso;
+
+      const conn: MirrorBotChannelConnection = {
+        connectionId,
+        uid,
+        channel: params.channel,
+        externalId,
+        displayName: String(params.displayName || externalId).trim().slice(0, 140),
+        category: typeof params.category === 'string' ? params.category.trim().slice(0, 100) : '',
+        wabaId: typeof params.wabaId === 'string' ? params.wabaId.trim().slice(0, 64) : '',
+        displayPhone:
+          typeof params.displayPhone === 'string' ? params.displayPhone.trim().slice(0, 60) : '',
+        secretRef: connectionId,
+        status: params.status,
+        messengerEnabled:
+          params.channel === 'facebook_page'
+            ? params.messengerEnabled !== undefined
+              ? params.messengerEnabled
+              : existingConn?.messengerEnabled !== false
+            : undefined,
+        commentsEnabled:
+          params.channel === 'facebook_page'
+            ? params.commentsEnabled !== undefined
+              ? params.commentsEnabled
+              : existingConn?.commentsEnabled !== false
+            : undefined,
+        webhookSubscription: params.webhookSubscription,
+        tokenExpiresAt: params.tokenExpiresAt,
+        grantedScopes: params.grantedScopes,
+        lastError: params.lastError ? redactSensitiveTokens(params.lastError).slice(0, 260) : '',
+        createdAt: prevCreatedAt,
+        connectedAt:
+          existingConn && existingConn.uid === uid && existingConn.status !== 'disconnected'
+            ? existingConn.connectedAt
+            : nowIso,
+        updatedAt: nowIso,
+        disconnectedAt: '',
+      };
+
+      tx.set(CONNECTIONS_COLLECTION, connectionId, stripUndefinedDeep(conn));
+      tx.set(SECRETS_COLLECTION, connectionId, {
+        connectionId,
+        uid,
+        channel: params.channel,
+        externalId,
+        accessTokenEnc: encryptedToken,
+        updatedAt: nowIso,
+      });
+      tx.set(ROUTES_COLLECTION, canonicalKey, {
+        routeKey: canonicalKey,
+        uid,
+        connectionId,
+        channel: params.channel,
+        externalId,
+        updatedAt: nowIso,
+      });
+      tx.set(ROUTES_COLLECTION, legacyKey, {
+        routeKey: legacyKey,
+        uid,
+        connectionId,
+        channel: params.channel,
+        externalId,
+        updatedAt: nowIso,
+      });
+
+      savedConnection = conn;
+    });
+  } catch (err: any) {
+    if (err instanceof ChannelOwnershipConflictError) {
+      throw err;
+    }
+    throw new PersistenceUnavailableError(
+      `Could not save channel connection to Firestore: ${err?.message || 'database write failed'}`
+    );
+  }
+
+  if (params.channel === 'facebook_page') {
+    pageRouteToUid.set(externalId, uid);
+  } else {
+    whatsappRouteToUid.set(externalId, uid);
+  }
+
+  // Refresh authoritative workspace from Firestore & sync summary to both collections
+  workspacesByUid.delete(uid);
+  const workspace = await getWorkspaceByUid(uid, { bypassCache: true });
+
+  try {
+    // Also persist legacy summary on mirrorbot_channel_secrets/{uid} and mirrorbot_workspaces/{uid}
+    // without overwriting any other pages or business knowledge!
+    await store.setDoc(
+      SECRETS_COLLECTION,
+      uid,
+      stripUndefinedDeep({
+        uid,
+        activatedInVault: true,
+        businessName: workspace.businessName,
+        botName: workspace.botName,
+        autoReplyEnabled: workspace.autoReplyEnabled,
+        facebookPage: {
+          connected: workspace.facebookPage.connected,
+          pageId: workspace.facebookPage.pageId,
+          pageName: workspace.facebookPage.pageName,
+          pageCategory: workspace.facebookPage.pageCategory,
+          connectedAt: workspace.facebookPage.connectedAt,
+          webhookSubscribed: workspace.facebookPage.webhookSubscribed,
+          ...(params.channel === 'facebook_page' && workspace.facebookPage.pageId === externalId
+            ? { pageAccessToken: encryptedToken }
+            : {}),
+        },
+        messenger: workspace.messenger,
+        whatsapp: {
+          connected: workspace.whatsapp.connected,
+          wabaId: workspace.whatsapp.wabaId,
+          phoneNumberId: workspace.whatsapp.phoneNumberId,
+          displayPhone: workspace.whatsapp.displayPhone,
+          verifiedName: workspace.whatsapp.verifiedName,
+          connectedAt: workspace.whatsapp.connectedAt,
+          ...(params.channel === 'whatsapp' && workspace.whatsapp.phoneNumberId === externalId
+            ? { accessToken: encryptedToken }
+            : {}),
+        },
+        updatedAt: nowIso,
+      })
+    );
+    await syncWorkspaceSummaryToVaultDoc(uid, workspace);
+  } catch (err: any) {
+    console.warn('[metaStore] Non-fatal workspace summary sync warning:', err?.message || err);
+  }
+
+  return { connection: savedConnection, workspace };
+}
+
+export async function updateChannelConnectionMetadata(params: {
+  uid: string;
+  connectionId: string;
+  updates: Partial<{
+    status: ConnectionStatus;
+    displayName: string;
+    messengerEnabled: boolean;
+    commentsEnabled: boolean;
+    webhookSubscription: ChannelWebhookSubscriptionInfo;
+    lastError: string;
+    tokenExpiresAt: string;
+    grantedScopes: string[];
+  }>;
+}): Promise<{ connection: MirrorBotChannelConnection; workspace: MirrorBotWorkspaceRecord } | null> {
+  const uid = String(params.uid || '').trim();
+  const connectionId = String(params.connectionId || '').trim();
+  if (!uid || !connectionId || !isFirebaseAdminConfigured()) return null;
+
+  const store = createFirebaseAdminStore();
+  const nowIso = new Date().toISOString();
+  let updatedConn: MirrorBotChannelConnection | null = null;
+
+  await store.runTransaction(async (tx) => {
+    const raw = await tx.get(CONNECTIONS_COLLECTION, connectionId);
+    const existing = raw ? normalizeConnectionDoc(raw) : null;
+    if (!existing || existing.uid !== uid) return;
+
+    const merged: MirrorBotChannelConnection = {
+      ...existing,
+      ...(params.updates.status !== undefined ? { status: params.updates.status } : {}),
+      ...(params.updates.displayName !== undefined
+        ? { displayName: String(params.updates.displayName).trim().slice(0, 140) }
+        : {}),
+      ...(params.updates.messengerEnabled !== undefined
+        ? { messengerEnabled: params.updates.messengerEnabled }
+        : {}),
+      ...(params.updates.commentsEnabled !== undefined
+        ? { commentsEnabled: params.updates.commentsEnabled }
+        : {}),
+      ...(params.updates.webhookSubscription !== undefined
+        ? { webhookSubscription: params.updates.webhookSubscription }
+        : {}),
+      ...(params.updates.lastError !== undefined
+        ? { lastError: redactSensitiveTokens(params.updates.lastError).slice(0, 260) }
+        : {}),
+      ...(params.updates.tokenExpiresAt !== undefined
+        ? { tokenExpiresAt: params.updates.tokenExpiresAt }
+        : {}),
+      ...(params.updates.grantedScopes !== undefined
+        ? { grantedScopes: params.updates.grantedScopes }
+        : {}),
+      updatedAt: nowIso,
+    };
+
+    tx.set(CONNECTIONS_COLLECTION, connectionId, stripUndefinedDeep(merged));
+    updatedConn = merged;
+  });
+
+  if (!updatedConn) return null;
+
+  workspacesByUid.delete(uid);
+  const workspace = await getWorkspaceByUid(uid, { bypassCache: true });
+  await syncWorkspaceSummaryToVaultDoc(uid, workspace).catch(() => {});
+  return { connection: updatedConn, workspace };
+}
+
+export async function disconnectChannelConnection(params: {
+  uid: string;
+  channel: PersistedChannelKind;
+  connectionId?: string;
+  externalId?: string;
+}): Promise<{ disconnected: boolean; workspace: MirrorBotWorkspaceRecord }> {
+  const uid = String(params.uid || '').trim();
+  if (!uid) throw new Error('Missing uid.');
+  if (!isFirebaseAdminConfigured()) {
+    throw new PersistenceUnavailableError();
+  }
+
+  const store = createFirebaseAdminStore();
+  const userConns = await listConnectionsForUid(uid);
+
+  // Determine exact target connection(s) to disconnect:
+  // If connectionId or externalId is provided -> disconnect ONLY that single connection!
+  // Never affect any other connected Page or WhatsApp number.
+  const targetConnId = String(params.connectionId || '').trim();
+  const targetExternalId = String(params.externalId || '').trim();
+
+  let targets = userConns.filter((c) => c.channel === params.channel && c.status !== 'disconnected');
+  if (targetConnId) {
+    targets = targets.filter((c) => c.connectionId === targetConnId);
+  } else if (targetExternalId) {
+    targets = targets.filter((c) => c.externalId === targetExternalId);
+  } else {
+    // Legacy disconnect without explicit ID: disconnect only first active if any (or legacy fields)
+    targets = targets.slice(0, 1);
+  }
+
+  const nowIso = new Date().toISOString();
+  let disconnectedCount = 0;
+
+  for (const target of targets) {
+    const canonicalKey = makeCanonicalRouteKey(target.channel, target.externalId);
+    const legacyKey = makeLegacyRouteKey(target.channel, target.externalId);
+
+    await store.runTransaction(async (tx) => {
+      const raw = await tx.get(CONNECTIONS_COLLECTION, target.connectionId);
+      const existing = raw ? normalizeConnectionDoc(raw) : null;
+      if (!existing || existing.uid !== uid) return;
+
+      tx.set(
+        CONNECTIONS_COLLECTION,
+        target.connectionId,
+        stripUndefinedDeep({
+          ...existing,
+          status: 'disconnected' as ConnectionStatus,
+          disconnectedAt: nowIso,
+          updatedAt: nowIso,
+        })
+      );
+      tx.delete(SECRETS_COLLECTION, target.connectionId);
+      tx.delete(ROUTES_COLLECTION, canonicalKey);
+      tx.delete(ROUTES_COLLECTION, legacyKey);
+      disconnectedCount += 1;
+    });
+
+    if (target.channel === 'facebook_page') {
+      pageRouteToUid.delete(target.externalId);
+    } else {
+      whatsappRouteToUid.delete(target.externalId);
+    }
+  }
+
+  workspacesByUid.delete(uid);
+  const workspace = await getWorkspaceByUid(uid, { bypassCache: true });
+
+  // Also clear legacy fields on mirrorbot_channel_secrets/{uid} if no remaining connections of that channel
+  const remainingOfKind =
+    params.channel === 'facebook_page'
+      ? workspace.facebookPages.filter((c) => c.status !== 'disconnected')
+      : workspace.whatsappAccounts.filter((c) => c.status !== 'disconnected');
+
+  if (remainingOfKind.length === 0) {
+    if (params.channel === 'facebook_page') {
+      await store.setDoc(SECRETS_COLLECTION, uid, {
+        facebookPage: {
+          connected: false,
+          pageId: '',
+          pageName: '',
+          pageCategory: '',
+          connectedAt: '',
+          webhookSubscribed: false,
+          pageAccessToken: '',
+        },
+        messenger: {
+          connected: false,
+          pageId: '',
+          pageName: '',
+          connectedAt: '',
+          webhookSubscribed: false,
+        },
+        updatedAt: nowIso,
+      });
+    } else {
+      await store.setDoc(SECRETS_COLLECTION, uid, {
+        whatsapp: {
+          connected: false,
+          wabaId: '',
+          phoneNumberId: '',
+          displayPhone: '',
+          verifiedName: '',
+          connectedAt: '',
+          accessToken: '',
+        },
+        updatedAt: nowIso,
+      });
+    }
+    workspacesByUid.delete(uid);
+  }
+
+  const finalWorkspace = await getWorkspaceByUid(uid, { bypassCache: true });
+  await syncWorkspaceSummaryToVaultDoc(uid, finalWorkspace).catch(() => {});
+  return { disconnected: disconnectedCount > 0, workspace: finalWorkspace };
+}
+
+/**
+ * Resolves the exact tenant workspace, connection record, and decrypted Page Access Token
+ * for an incoming Facebook Page webhook (`entry.id`).
+ *
+ * Strictly refuses volatile in-memory routing when Firestore Admin is unavailable,
+ * strictly validates tenant ownership, and NEVER falls back to another Page's token.
+ */
+export async function resolveConnectionByPageId(
+  pageId: string
+): Promise<ResolvedChannelRouteResult> {
+  const cleanId = String(pageId || '').trim();
+  if (!cleanId) return { ok: false, reason: 'route_not_found' };
+  if (!isFirebaseAdminConfigured()) {
+    return { ok: false, reason: 'firestore_unavailable' };
+  }
+
+  try {
+    const store = createFirebaseAdminStore();
+    const canonicalKey = makeCanonicalRouteKey('facebook_page', cleanId);
+    const legacyKey = makeLegacyRouteKey('facebook_page', cleanId);
+    const connId = makeConnectionId('facebook_page', cleanId);
+
+    const [canonicalRoute, legacyRoute, directConnDoc] = await Promise.all([
+      store.getDoc(ROUTES_COLLECTION, canonicalKey),
+      store.getDoc(ROUTES_COLLECTION, legacyKey),
+      store.getDoc(CONNECTIONS_COLLECTION, connId),
+    ]);
+
+    let conn = directConnDoc ? normalizeConnectionDoc(directConnDoc) : null;
+    const routeUid = String(canonicalRoute?.uid || legacyRoute?.uid || conn?.uid || '').trim();
+
+    if (!routeUid) {
+      return { ok: false, reason: 'route_not_found' };
+    }
+
+    // If only legacy route existed (pre-migration customer), trigger idempotent migration for that owner
+    if (!conn && routeUid) {
+      const migrated = await migrateLegacyConnectionsForUid(routeUid);
+      conn =
+        migrated.find((c) => c.channel === 'facebook_page' && c.externalId === cleanId) || null;
+      if (!conn) {
+        const refreshed = await store.getDoc(CONNECTIONS_COLLECTION, connId);
+        conn = refreshed ? normalizeConnectionDoc(refreshed) : null;
+      }
+    }
+
+    if (!conn) {
+      return { ok: false, reason: 'connection_not_found', uid: routeUid };
+    }
+
+    // Strict ownership cross-check between route index and connection record
+    if (canonicalRoute?.uid && canonicalRoute.uid !== conn.uid) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (conn.externalId !== cleanId) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (conn.status === 'disconnected') {
+      return { ok: false, reason: 'connection_disconnected', uid: conn.uid, connection: conn };
+    }
+    if (conn.status === 'token_error') {
+      return { ok: false, reason: 'token_error', uid: conn.uid, connection: conn };
+    }
+
+    const [workspace, tokenFromSecret] = await Promise.all([
+      getWorkspaceByUid(conn.uid, { bypassCache: true }),
+      getConnectionSecretToken(conn.secretRef || conn.connectionId),
+    ]);
+
+    // Legacy fallback ONLY if the workspace's own legacy facebookPage matches this exact pageId
+    const accessToken =
+      tokenFromSecret ||
+      (workspace.facebookPage.pageId === cleanId ? workspace.facebookPage.pageAccessToken || '' : '');
+
+    if (!accessToken) {
+      return {
+        ok: false,
+        reason: 'token_missing',
+        uid: conn.uid,
+        connection: conn,
+        workspace,
+      };
+    }
+
+    pageRouteToUid.set(cleanId, conn.uid);
+    return {
+      ok: true,
+      uid: conn.uid,
+      connection: conn,
+      workspace,
+      accessToken,
+    };
+  } catch (err: any) {
+    console.error('[metaStore] resolveConnectionByPageId failed:', err?.message || err);
+    return { ok: false, reason: 'firestore_unavailable' };
+  }
+}
+
+/**
+ * Resolves the exact tenant workspace, connection record, and decrypted WhatsApp token
+ * for an incoming WhatsApp webhook (`metadata.phone_number_id`).
+ */
+export async function resolveConnectionByWhatsAppPhoneId(
+  phoneNumberId: string
+): Promise<ResolvedChannelRouteResult> {
+  const cleanId = String(phoneNumberId || '').trim();
+  if (!cleanId) return { ok: false, reason: 'route_not_found' };
+  if (!isFirebaseAdminConfigured()) {
+    return { ok: false, reason: 'firestore_unavailable' };
+  }
+
+  try {
+    const store = createFirebaseAdminStore();
+    const canonicalKey = makeCanonicalRouteKey('whatsapp', cleanId);
+    const legacyKey = makeLegacyRouteKey('whatsapp', cleanId);
+    const connId = makeConnectionId('whatsapp', cleanId);
+
+    const [canonicalRoute, legacyRoute, directConnDoc] = await Promise.all([
+      store.getDoc(ROUTES_COLLECTION, canonicalKey),
+      store.getDoc(ROUTES_COLLECTION, legacyKey),
+      store.getDoc(CONNECTIONS_COLLECTION, connId),
+    ]);
+
+    let conn = directConnDoc ? normalizeConnectionDoc(directConnDoc) : null;
+    let routeUid = String(canonicalRoute?.uid || legacyRoute?.uid || conn?.uid || '').trim();
+
+    // Safe recovery from canonical workspace index if legacy route was missing
+    if (!routeUid) {
+      const indexedWorkspaces = await store.listDocs(WORKSPACES_COLLECTION, 500);
+      const match = indexedWorkspaces.find(
+        (doc) =>
+          String(doc.whatsappPhoneId || '').trim() === cleanId &&
+          typeof doc.uid === 'string' &&
+          doc.uid.trim()
+      );
+      if (match?.uid) {
+        routeUid = String(match.uid).trim();
+      }
+    }
+
+    if (!routeUid) {
+      return { ok: false, reason: 'route_not_found' };
+    }
+
+    if (!conn && routeUid) {
+      const migrated = await migrateLegacyConnectionsForUid(routeUid);
+      conn = migrated.find((c) => c.channel === 'whatsapp' && c.externalId === cleanId) || null;
+      if (!conn) {
+        const refreshed = await store.getDoc(CONNECTIONS_COLLECTION, connId);
+        conn = refreshed ? normalizeConnectionDoc(refreshed) : null;
+      }
+    }
+
+    if (!conn) {
+      return { ok: false, reason: 'connection_not_found', uid: routeUid };
+    }
+
+    if (canonicalRoute?.uid && canonicalRoute.uid !== conn.uid) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (conn.externalId !== cleanId) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (conn.status === 'disconnected') {
+      return { ok: false, reason: 'connection_disconnected', uid: conn.uid, connection: conn };
+    }
+    if (conn.status === 'token_error') {
+      return { ok: false, reason: 'token_error', uid: conn.uid, connection: conn };
+    }
+
+    const [workspace, tokenFromSecret] = await Promise.all([
+      getWorkspaceByUid(conn.uid, { bypassCache: true }),
+      getConnectionSecretToken(conn.secretRef || conn.connectionId),
+    ]);
+
+    const accessToken =
+      tokenFromSecret ||
+      (workspace.whatsapp.phoneNumberId === cleanId ? workspace.whatsapp.accessToken || '' : '');
+
+    if (!accessToken) {
+      return {
+        ok: false,
+        reason: 'token_missing',
+        uid: conn.uid,
+        connection: conn,
+        workspace,
+      };
+    }
+
+    whatsappRouteToUid.set(cleanId, conn.uid);
+    return {
+      ok: true,
+      uid: conn.uid,
+      connection: conn,
+      workspace,
+      accessToken,
+    };
+  } catch (err: any) {
+    console.error('[metaStore] resolveConnectionByWhatsAppPhoneId failed:', err?.message || err);
+    return { ok: false, reason: 'firestore_unavailable' };
+  }
+}
+
+/**
+ * Multi-Page aware backward-compatible wrapper for resolving workspace by any connected Page ID.
+ * Returns the resolved workspace with `facebookPage` populated for THAT exact matched Page.
+ */
+export async function resolveWorkspaceByPageId(
+  pageId: string
+): Promise<MirrorBotWorkspaceRecord | null> {
+  const resolved = await resolveConnectionByPageId(pageId);
+  if (!resolved.ok || !resolved.workspace || !resolved.connection) return null;
+  return {
+    ...resolved.workspace,
+    facebookPage: {
+      connected: resolved.connection.status !== 'disconnected',
+      pageId: resolved.connection.externalId,
+      pageName: resolved.connection.displayName,
+      pageCategory: resolved.connection.category || '',
+      connectedAt: resolved.connection.connectedAt,
+      webhookSubscribed: Boolean(resolved.connection.webhookSubscription?.subscribed),
+      pageAccessToken: resolved.accessToken,
+    },
+    messenger: {
+      connected: resolved.connection.messengerEnabled !== false,
+      pageId: resolved.connection.externalId,
+      pageName: resolved.connection.displayName,
+      connectedAt: resolved.connection.connectedAt,
+      webhookSubscribed: Boolean(
+        resolved.connection.webhookSubscription?.messagesSubscribed ??
+          resolved.connection.webhookSubscription?.subscribed
+      ),
+    },
+  };
+}
+
+/**
+ * Multi-number aware backward-compatible wrapper for resolving workspace by WhatsApp Phone Number ID.
+ */
 export async function resolveWorkspaceByWhatsAppPhoneId(
   phoneNumberId: string
 ): Promise<MirrorBotWorkspaceRecord | null> {
-  const cleanId = String(phoneNumberId || '').trim();
-  if (!cleanId) return null;
-
-  let uid = whatsappRouteToUid.get(cleanId) || '';
-
-  if (!uid && isFirebaseAdminConfigured()) {
-    try {
-      const store = createFirebaseAdminStore();
-      const routeDoc = await store.getDoc(ROUTES_COLLECTION, `wa_${cleanId}`);
-      if (routeDoc && typeof routeDoc.uid === 'string' && routeDoc.uid.trim()) {
-        uid = routeDoc.uid.trim();
-        whatsappRouteToUid.set(cleanId, uid);
-      }
-    } catch (err: any) {
-      console.error('[metaStore] WhatsApp route lookup failed:', err?.message || 'Firestore lookup error');
-    }
-  }
-
-  if (uid) {
-    const ws = await getWorkspaceByUid(uid);
-    if (ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId) {
-      return ws;
-    }
-    // A stale route must not prevent recovery through the canonical workspace index.
-    whatsappRouteToUid.delete(cleanId);
-  }
-
-  if (isFirebaseAdminConfigured()) {
-    try {
-      const store = createFirebaseAdminStore();
-      // Recover if the dedicated route document is missing/stale but the owner's
-      // safe workspace index still contains the connected WhatsApp phone ID.
-      const indexedWorkspaces = await store.listDocs('mirrorbot_workspaces', 500);
-      const match = indexedWorkspaces.find((doc) =>
-        String(doc.whatsappPhoneId || '').trim() === cleanId &&
-        typeof doc.uid === 'string' &&
-        doc.uid.trim()
-      );
-      if (match?.uid) {
-        const recovered = await getWorkspaceByUid(String(match.uid).trim());
-        if (recovered.whatsapp.connected && recovered.whatsapp.phoneNumberId === cleanId) {
-          whatsappRouteToUid.set(cleanId, recovered.uid);
-          await registerChannelRoute('wa', cleanId, recovered.uid);
-          console.info('[metaStore] Recovered WhatsApp route from workspace index:', {
-            phoneNumberId: cleanId,
-          });
-          return recovered;
-        }
-      }
-    } catch (err: any) {
-      console.error('[metaStore] WhatsApp workspace-index recovery failed:', err?.message || 'Firestore lookup error');
-    }
-  }
-
-  // Last-resort warm-instance recovery. This is not relied on for persistence.
-  for (const { record: ws } of workspacesByUid.values()) {
-    if (ws.whatsapp.connected && ws.whatsapp.phoneNumberId === cleanId) {
-      whatsappRouteToUid.set(cleanId, ws.uid);
-      return ws;
-    }
-  }
-
-  return null;
+  const resolved = await resolveConnectionByWhatsAppPhoneId(phoneNumberId);
+  if (!resolved.ok || !resolved.workspace || !resolved.connection) return null;
+  return {
+    ...resolved.workspace,
+    whatsapp: {
+      connected: resolved.connection.status !== 'disconnected',
+      wabaId: resolved.connection.wabaId || '',
+      phoneNumberId: resolved.connection.externalId,
+      displayPhone: resolved.connection.displayPhone || resolved.connection.externalId,
+      verifiedName: resolved.connection.displayName || 'WhatsApp Business',
+      connectedAt: resolved.connection.connectedAt,
+      accessToken: resolved.accessToken,
+    },
+  };
 }
+
 export async function saveWorkspaceByUid(
   uid: string,
   updater: (curr: MirrorBotWorkspaceRecord) => MirrorBotWorkspaceRecord
 ): Promise<MirrorBotWorkspaceRecord> {
-  const current = await getWorkspaceByUid(uid);
-  const next: MirrorBotWorkspaceRecord = {
+  const current = await getWorkspaceByUid(uid, { bypassCache: true });
+  const rawNext: MirrorBotWorkspaceRecord = {
     ...updater(current),
     uid,
     updatedAt: new Date().toISOString(),
   };
-  workspacesByUid.set(uid, { record: next, cachedAt: Date.now() });
 
-  if (next.facebookPage.connected && next.facebookPage.pageId) {
-    await registerChannelRoute('page', next.facebookPage.pageId, uid);
-  }
-  if (next.whatsapp.connected && next.whatsapp.phoneNumberId) {
-    await registerChannelRoute('wa', next.whatsapp.phoneNumberId, uid);
-  }
+  // CRITICAL: Never let a profile/knowledge save wipe out multi-connection arrays!
+  const authoritativeConnections =
+    uid !== 'owner_fallback' && isFirebaseAdminConfigured()
+      ? await listConnectionsForUid(uid)
+      : [...(current.facebookPages || []), ...(current.whatsappAccounts || [])];
+
+  const next =
+    authoritativeConnections.length > 0
+      ? applyConnectionsToWorkspaceSummary(rawNext, authoritativeConnections)
+      : rawNext;
+
+  workspacesByUid.set(uid, { record: next, cachedAt: Date.now() });
 
   if (isFirebaseAdminConfigured()) {
     try {
       const store = createFirebaseAdminStore();
-      // Encrypt access tokens at rest before writing to Firestore (never leave `undefined` fields,
-      // because Firebase Admin Firestore rejects undefined values unless explicitly stripped).
       const persisted = stripUndefinedDeep({
         ...next,
+        // Channel connections are persisted in mirrorbot_channel_connections; keep workspace doc lean
+        facebookPages: undefined,
+        whatsappAccounts: undefined,
         facebookPage: {
           ...next.facebookPage,
           pageAccessToken: encryptSecretToken(next.facebookPage.pageAccessToken) || '',
@@ -1565,39 +2942,7 @@ export async function saveWorkspaceByUid(
         },
       });
       await store.setDoc(SECRETS_COLLECTION, uid, persisted);
-
-      // Keep safe, non-secret channel status synchronized in the user's Vault document
-      // so OAuth callbacks and direct connects remain permanently reflected across reloads.
-      if (uid && uid !== 'owner_fallback') {
-        const syncedIdentity = sanitizeBusinessIdentity(next.businessIdentity, {
-          businessName: next.businessName,
-          websiteUrl: next.websiteUrl,
-          botName: next.botName,
-        });
-        await store.setDoc('mirrorbot_workspaces', uid, {
-          uid,
-          activatedInVault: true,
-          businessName: String(syncedIdentity.businessName || next.businessName || '').slice(0, 100),
-          botName: String(syncedIdentity.botName || next.botName || 'AI Assistant').slice(0, 50),
-          autoReplyEnabled: next.autoReplyEnabled,
-          facebookPageConnected: Boolean(next.facebookPage.connected),
-          facebookPageId: String(next.facebookPage.pageId || '').slice(0, 64),
-          facebookPageName: String(next.facebookPage.pageName || '').slice(0, 120),
-          messengerConnected: Boolean(next.messenger.connected),
-          whatsappConnected: Boolean(next.whatsapp.connected),
-          whatsappPhoneId: String(next.whatsapp.phoneNumberId || '').slice(0, 64),
-          whatsappDisplayPhone: String(
-            next.whatsapp.displayPhone || next.whatsapp.verifiedName || ''
-          ).slice(0, 60),
-          websiteUrl: String(next.websiteUrl || '').slice(0, 300),
-          websiteKnowledgeText: String(next.websiteKnowledgeText || '').slice(0, 10000),
-          websiteImportedAt: String(next.websiteImportedAt || '').slice(0, 64),
-          websitePagesCrawled: Math.max(0, Math.min(20, Math.round(next.websitePagesCrawled || 0))),
-          businessIdentity: syncedIdentity,
-          aiPersonality: sanitizeAiPersonality(next.aiPersonality),
-          updatedAt: next.updatedAt,
-        });
-      }
+      await syncWorkspaceSummaryToVaultDoc(uid, next);
     } catch (err: any) {
       console.error('[metaStore] Failed to persist workspace to Firestore:', err?.message || err);
     }
@@ -1621,7 +2966,9 @@ export async function appendAutoLearnedKnowledge(
     return { saved: null, items: curr.knowledgeItems };
   }
 
-  const rawCat = String(candidate.category || 'faq').trim().toLowerCase() as MirrorBotKnowledgeCategory;
+  const rawCat = String(candidate.category || 'faq')
+    .trim()
+    .toLowerCase() as MirrorBotKnowledgeCategory;
   const newItem: MirrorBotKnowledgeItem = {
     id: `kb_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
     title: cleanTitle,
@@ -1715,7 +3062,67 @@ export async function getOwnerFallbackWorkspace(): Promise<MirrorBotWorkspaceRec
   return hasCustomData ? rec : null;
 }
 
+function toSafeFacebookPageConnection(conn: MirrorBotChannelConnection): SafeFacebookPageConnection {
+  const sub = conn.webhookSubscription;
+  const fields = Array.isArray(sub?.fields) ? sub.fields : [];
+  const webhookSubscribed = Boolean(sub?.subscribed);
+  const messagesSubscribed =
+    typeof sub?.messagesSubscribed === 'boolean'
+      ? sub.messagesSubscribed
+      : fields.includes('messages') || webhookSubscribed;
+  const feedSubscribed =
+    typeof sub?.feedSubscribed === 'boolean' ? sub.feedSubscribed : fields.includes('feed');
+
+  return {
+    connectionId: conn.connectionId,
+    pageId: conn.externalId,
+    pageName: conn.displayName,
+    pageCategory: conn.category || '',
+    status: conn.status,
+    connected: conn.status !== 'disconnected',
+    messengerEnabled: conn.messengerEnabled !== false,
+    commentsEnabled: conn.commentsEnabled !== false,
+    webhookSubscribed,
+    messagesSubscribed,
+    feedSubscribed,
+    subscribedFields: fields,
+    createdAt: conn.createdAt || conn.connectedAt,
+    connectedAt: conn.connectedAt,
+    updatedAt: conn.updatedAt || conn.connectedAt,
+    tokenExpiresAt: conn.tokenExpiresAt,
+    lastError: conn.lastError || sub?.errorMessage || undefined,
+    feedErrorMessage: sub?.feedErrorMessage || undefined,
+  };
+}
+
+function toSafeWhatsAppConnection(conn: MirrorBotChannelConnection): SafeWhatsAppConnection {
+  const sub = conn.webhookSubscription;
+  return {
+    connectionId: conn.connectionId,
+    wabaId: conn.wabaId || '',
+    wabaName: conn.displayName,
+    phoneNumberId: conn.externalId,
+    displayPhone: conn.displayPhone || conn.externalId,
+    verifiedName: conn.displayName || conn.displayPhone || 'WhatsApp Business',
+    status: conn.status,
+    connected: conn.status !== 'disconnected',
+    webhookSubscribed: Boolean(sub?.subscribed),
+    createdAt: conn.createdAt || conn.connectedAt,
+    connectedAt: conn.connectedAt,
+    updatedAt: conn.updatedAt || conn.connectedAt,
+    tokenExpiresAt: conn.tokenExpiresAt,
+    lastError: conn.lastError || sub?.errorMessage || undefined,
+  };
+}
+
 export function toSafeWorkspace(record: MirrorBotWorkspaceRecord): SafeMirrorBotWorkspace {
+  const safeFacebookPages = (record.facebookPages || [])
+    .filter((c) => c.status !== 'disconnected')
+    .map(toSafeFacebookPageConnection);
+  const safeWhatsAppAccounts = (record.whatsappAccounts || [])
+    .filter((c) => c.status !== 'disconnected')
+    .map(toSafeWhatsAppConnection);
+
   return {
     uid: record.uid,
     activatedInVault: record.activatedInVault,
@@ -1739,28 +3146,35 @@ export function toSafeWorkspace(record: MirrorBotWorkspaceRecord): SafeMirrorBot
     }),
     aiPersonality: sanitizeAiPersonality(record.aiPersonality),
     updatedAt: record.updatedAt,
+    facebookPages: safeFacebookPages,
+    whatsappAccounts: safeWhatsAppAccounts,
     facebookPage: {
-      connected: record.facebookPage.connected,
-      pageId: record.facebookPage.pageId,
-      pageName: record.facebookPage.pageName,
-      pageCategory: record.facebookPage.pageCategory,
-      connectedAt: record.facebookPage.connectedAt,
-      webhookSubscribed: record.facebookPage.webhookSubscribed,
+      connected: safeFacebookPages.length > 0 || record.facebookPage.connected,
+      pageId: safeFacebookPages[0]?.pageId || record.facebookPage.pageId,
+      pageName: safeFacebookPages[0]?.pageName || record.facebookPage.pageName,
+      pageCategory: safeFacebookPages[0]?.pageCategory || record.facebookPage.pageCategory,
+      connectedAt: safeFacebookPages[0]?.connectedAt || record.facebookPage.connectedAt,
+      webhookSubscribed:
+        safeFacebookPages[0]?.webhookSubscribed ?? record.facebookPage.webhookSubscribed,
     },
     messenger: {
-      connected: record.messenger.connected,
-      pageId: record.messenger.pageId,
-      pageName: record.messenger.pageName,
-      connectedAt: record.messenger.connectedAt,
-      webhookSubscribed: record.messenger.webhookSubscribed,
+      connected:
+        safeFacebookPages.some(
+          (p) => p.messengerEnabled && p.status !== 'token_error' && p.messagesSubscribed
+        ) || record.messenger.connected,
+      pageId: safeFacebookPages[0]?.pageId || record.messenger.pageId,
+      pageName: safeFacebookPages[0]?.pageName || record.messenger.pageName,
+      connectedAt: safeFacebookPages[0]?.connectedAt || record.messenger.connectedAt,
+      webhookSubscribed:
+        safeFacebookPages[0]?.messagesSubscribed ?? record.messenger.webhookSubscribed,
     },
     whatsapp: {
-      connected: record.whatsapp.connected,
-      wabaId: record.whatsapp.wabaId,
-      phoneNumberId: record.whatsapp.phoneNumberId,
-      displayPhone: record.whatsapp.displayPhone,
-      verifiedName: record.whatsapp.verifiedName,
-      connectedAt: record.whatsapp.connectedAt,
+      connected: safeWhatsAppAccounts.length > 0 || record.whatsapp.connected,
+      wabaId: safeWhatsAppAccounts[0]?.wabaId || record.whatsapp.wabaId,
+      phoneNumberId: safeWhatsAppAccounts[0]?.phoneNumberId || record.whatsapp.phoneNumberId,
+      displayPhone: safeWhatsAppAccounts[0]?.displayPhone || record.whatsapp.displayPhone,
+      verifiedName: safeWhatsAppAccounts[0]?.verifiedName || record.whatsapp.verifiedName,
+      connectedAt: safeWhatsAppAccounts[0]?.connectedAt || record.whatsapp.connectedAt,
     },
   };
 }

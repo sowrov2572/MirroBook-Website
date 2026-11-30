@@ -42,6 +42,7 @@ export interface MetaOAuthUrlResult {
     configured: boolean;
     channel: MetaChannelType;
     url?: string;
+    redirectUri?: string;
     error?: string;
   };
 }
@@ -131,6 +132,7 @@ export async function processMetaOAuthUrl(params: {
       configured: true,
       channel,
       url,
+      redirectUri: callbackUrl,
     },
   };
 }
@@ -141,8 +143,10 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
-  const proto = (req.headers?.['x-forwarded-proto'] as string) || 'https';
-  const host = (req.headers?.['x-forwarded-host'] as string) || (req.headers?.host as string) || '';
+  const rawProto = String(req.headers?.['x-forwarded-proto'] || 'https');
+  const proto = rawProto.split(',')[0]?.trim().toLowerCase() === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers?.['x-forwarded-host'] || req.headers?.host || '');
+  const host = rawHost.split(',')[0]?.trim() || '';
   const origin = host ? `${proto}://${host}` : 'https://mirrorbook.site';
 
   const urlObj = new URL(req.url || '/', origin);

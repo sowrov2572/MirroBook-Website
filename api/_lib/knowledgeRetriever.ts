@@ -130,6 +130,11 @@ const INTENT_KEYWORDS: Record<string, string[]> = {
     'service', 'services', 'sell', 'selling', 'collection', 'collections', 'package',
     'packages', 'প্রোডাক্ট', 'পণ্য', 'সার্ভিস', 'সেবা', 'লিস্ট', 'তালিকা', 'ক্যাটালগ', 'কালেকশন', 'প্যাকেজ',
   ],
+  policy: [
+    'return', 'returns', 'refund', 'refunds', 'exchange', 'policy', 'policies', 'cancel',
+    'cancellation', 'warranty', 'guarantee', 'terms', 'condition', 'conditions', 'replacement',
+    'রিটার্ন', 'রিফান্ড', 'পলিসি', 'বাতিল', 'এক্সচেঞ্জ', 'ফেরত', 'বদল', 'শর্ত',
+  ],
 };
 
 function clean(val: unknown, maxLen: number): string {
@@ -620,6 +625,10 @@ export function retrieveRelevantKnowledge(
     if (queryIntents.includes('delivery') && (chunk.category === 'delivery' || chunk.category === 'policy')) {
       score += 4.5;
       matchedTerms.push('[intent:delivery]');
+    }
+    if (queryIntents.includes('policy') && chunk.category === 'policy') {
+      score += 6.0;
+      matchedTerms.push('[intent:policy]');
     }
     if (
       (queryIntents.includes('price') ||
