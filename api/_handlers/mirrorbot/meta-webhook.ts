@@ -332,17 +332,57 @@ async function handleMetaTokenErrorIfNeeded(params: {
   connectionId?: string;
   sendResult: MetaGraphSendResult;
 }): Promise<void> {
+  if (!params.uid || !params.connectionId) return;
+  const nowIso = new Date().toISOString();
   const isTokenError =
     params.sendResult.httpStatus === 401 || params.sendResult.errorCode === '190';
-  if (!isTokenError || !params.uid || !params.connectionId) return;
+  const safeErr = redactSensitiveTokens(
+    params.sendResult.errorMessage || `Meta API error (${params.sendResult.errorCode || params.sendResult.httpStatus})`
+  ).slice(0, 240);
 
-  // Mark status as token_error WITHOUT deleting or disconnecting the Page/WhatsApp connection!
+  if (isTokenError) {
+    // Mark status as token_error WITHOUT deleting or disconnecting the Page/WhatsApp connection!
+    await updateChannelConnectionMetadata({
+      uid: params.uid,
+      connectionId: params.connectionId,
+      updates: {
+        status: 'token_error',
+        tokenValid: false,
+        tokenVerifiedAt: nowIso,
+        tokenErrorCode: params.sendResult.errorCode || String(params.sendResult.httpStatus),
+        tokenErrorSubcode: params.sendResult.errorSubcode || '',
+        lastReplyStatus: 'failed',
+        lastReplyFailureAt: nowIso,
+        lastReplyError: safeErr,
+        lastError: `Meta rejected access token (${params.sendResult.errorCode || params.sendResult.httpStatus}): ${safeErr}`,
+      },
+    }).catch(() => {});
+  } else {
+    await updateChannelConnectionMetadata({
+      uid: params.uid,
+      connectionId: params.connectionId,
+      updates: {
+        lastReplyStatus: 'failed',
+        lastReplyFailureAt: nowIso,
+        lastReplyError: safeErr,
+      },
+    }).catch(() => {});
+  }
+}
+
+async function recordPageReplySuccessMetadata(params: {
+  uid?: string;
+  connectionId?: string;
+}): Promise<void> {
+  if (!params.uid || !params.connectionId) return;
+  const nowIso = new Date().toISOString();
   await updateChannelConnectionMetadata({
     uid: params.uid,
     connectionId: params.connectionId,
     updates: {
-      status: 'token_error',
-      lastError: `Meta rejected access token (${params.sendResult.errorCode || params.sendResult.httpStatus}): ${params.sendResult.errorMessage || 'Please reconnect this account.'}`,
+      lastReplyStatus: 'sent',
+      lastReplySuccessAt: nowIso,
+      lastReplyError: '',
     },
   }).catch(() => {});
 }
@@ -554,7 +594,51 @@ export async function processMetaWebhookPost(
   },
   deps?: WebhookRuntimeDeps
 ): Promise<{ status: number; data: Record<string, any> }> {
-  if (!verifyMetaSignature(params.rawBody, params.signatureHeader)) {
+  // Stage 1: WEBHOOK_RECEIVED (never logs raw body, tokens, or customer message text)
+  let previewObject = 'unknown';
+  let previewEntryCount = 0;
+  let previewFirstEntryId: string | undefined;
+  try {
+    const parsedPreview = JSON.parse(params.rawBody || '{}');
+    previewObject = String(parsedPreview?.object || 'unknown');
+    if (Array.isArray(parsedPreview?.entry)) {
+      previewEntryCount = parsedPreview.entry.length;
+      const firstId = String(parsedPreview.entry[0]?.id || '').trim();
+      if (firstId) previewFirstEntryId = firstId;
+    }
+  } catch {
+    previewObject = 'invalid_json';
+  }
+
+  await recordDiagnosticEvent(
+    {
+      stage: 'WEBHOOK_RECEIVED',
+      channel: previewObject === 'whatsapp_business_account' ? 'whatsapp' : 'messenger',
+      pageId: previewFirstEntryId,
+      externalId: previewFirstEntryId,
+      success: true,
+      detail: `Webhook POST received (object=${previewObject}, entries=${previewEntryCount})`,
+    },
+    false
+  );
+
+  // Stage 2: WEBHOOK_SIGNATURE_VALIDATED
+  const signatureOk = verifyMetaSignature(params.rawBody, params.signatureHeader);
+  await recordDiagnosticEvent(
+    {
+      stage: 'WEBHOOK_SIGNATURE_VALIDATED',
+      channel: previewObject === 'whatsapp_business_account' ? 'whatsapp' : 'messenger',
+      pageId: previewFirstEntryId,
+      externalId: previewFirstEntryId,
+      success: signatureOk,
+      detail: signatureOk
+        ? 'X-Hub-Signature-256 verified'
+        : 'X-Hub-Signature-256 missing or invalid',
+    },
+    !signatureOk
+  );
+
+  if (!signatureOk) {
     return { status: 403, data: { success: false, error: 'Invalid webhook signature.' } };
   }
 
@@ -588,16 +672,20 @@ export async function processMetaWebhookPost(
           pageId,
           reason: resolved.reason || 'unknown',
         });
+        // Stage 3: TENANT_RESOLVED (failed — persisted immediately so admin can diagnose unrouted customer Pages!)
         await recordDiagnosticEvent(
           {
             stage: 'TENANT_RESOLVED',
             channel: 'messenger',
+            tenantUid: resolved.uid,
+            connectionId: resolved.connection?.connectionId,
             pageId,
             externalId: pageId,
             success: false,
+            errorCode: resolved.reason || 'route_not_found',
             detail: `Unrouted Page webhook (${resolved.reason || 'route_not_found'})`,
           },
-          false
+          true
         );
         continue;
       }
@@ -609,11 +697,58 @@ export async function processMetaWebhookPost(
             ? await getOwnerFallbackWorkspace()
             : null;
       const connection = resolved.ok ? resolved.connection : undefined;
+      const tenantUid = resolved.uid || workspace?.uid || 'owner_fallback';
+      const connectionId = connection?.connectionId;
 
+      // Stage 3: TENANT_RESOLVED (success)
+      await recordDiagnosticEvent(
+        {
+          stage: 'TENANT_RESOLVED',
+          channel: 'messenger',
+          tenantUid,
+          connectionId,
+          pageId,
+          externalId: pageId,
+          success: true,
+          detail: `Tenant resolved for Page ${pageId}`,
+        },
+        false
+      );
+
+      // Stage 4: CONNECTION_VALIDATED
       if (workspace && !workspace.autoReplyEnabled) {
+        await recordDiagnosticEvent(
+          {
+            stage: 'CONNECTION_VALIDATED',
+            channel: 'messenger',
+            tenantUid,
+            connectionId,
+            pageId,
+            externalId: pageId,
+            success: false,
+            errorCode: 'AUTO_REPLY_DISABLED',
+            detail: `Workspace autoReplyEnabled is false for Page ${pageId}`,
+          },
+          true
+        );
         continue;
       }
 
+      await recordDiagnosticEvent(
+        {
+          stage: 'CONNECTION_VALIDATED',
+          channel: 'messenger',
+          tenantUid,
+          connectionId,
+          pageId,
+          externalId: pageId,
+          success: true,
+          detail: `Connection validated (status=${connection?.status || 'fallback'})`,
+        },
+        false
+      );
+
+      // Stage 5: PAGE_TOKEN_VALIDATED
       // Strict token isolation: use ONLY this Page's own secret token.
       // Never borrow another Page's token or fall back to global env token for customer Pages.
       const pageToken =
@@ -622,10 +757,37 @@ export async function processMetaWebhookPost(
           : !resolved.ok && isConfiguredMirrorBookPage
             ? fallbackPageToken
             : '';
-      if (!pageToken) continue;
+      if (!pageToken) {
+        await recordDiagnosticEvent(
+          {
+            stage: 'PAGE_TOKEN_VALIDATED',
+            channel: 'messenger',
+            tenantUid,
+            connectionId,
+            pageId,
+            externalId: pageId,
+            success: false,
+            errorCode: 'TOKEN_MISSING',
+            detail: `Decrypted Page token missing for Page ${pageId}`,
+          },
+          true
+        );
+        continue;
+      }
 
-      const tenantUid = resolved.uid || workspace?.uid || 'owner_fallback';
-      const connectionId = connection?.connectionId;
+      await recordDiagnosticEvent(
+        {
+          stage: 'PAGE_TOKEN_VALIDATED',
+          channel: 'messenger',
+          tenantUid,
+          connectionId,
+          pageId,
+          externalId: pageId,
+          success: true,
+          detail: `Page token loaded for ${connectionId || pageId}`,
+        },
+        false
+      );
 
       // Respect independent per-Page channel toggles AND actual Meta subscription status
       const messengerToggleOn = connection
@@ -644,9 +806,36 @@ export async function processMetaWebhookPost(
         : true;
       const feedEnabled = commentsToggleOn && feedSubActive;
 
+      const rawMessagingEvents = Array.isArray(entry?.messaging) ? entry.messaging : [];
+      if (rawMessagingEvents.length > 0) {
+        // Stage 6: MESSENGER_SUBSCRIPTION_VALIDATED
+        await recordDiagnosticEvent(
+          {
+            stage: 'MESSENGER_SUBSCRIPTION_VALIDATED',
+            channel: 'messenger',
+            tenantUid,
+            connectionId,
+            pageId,
+            externalId: pageId,
+            success: messengerEnabled,
+            errorCode: messengerEnabled
+              ? undefined
+              : !messengerToggleOn
+                ? 'MESSENGER_TOGGLE_OFF'
+                : 'MESSENGER_SUBSCRIPTION_INACTIVE',
+            detail: messengerEnabled
+              ? `Messenger subscription & toggle active for Page ${pageId}`
+              : !messengerToggleOn
+                ? `Messenger auto-reply toggle is turned OFF for Page ${pageId}`
+                : `Messenger webhook (messages) is not verified subscribed for Page ${pageId}`,
+          },
+          !messengerEnabled
+        );
+      }
+
       // 1a. Messenger direct messages & postbacks (supports text + customer photos + postbacks)
       if (messengerEnabled) {
-        const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
+        const events = rawMessagingEvents;
         if (events.length > 0) {
           const messengerBusiness = workspace
             ? buildTenantBusinessContext(workspace, 'messenger', connection)
@@ -695,6 +884,22 @@ export async function processMetaWebhookPost(
               continue;
             }
 
+            // Stage 7: MESSAGE_EXTRACTED (metadata only — NEVER customer message text)
+            await recordDiagnosticEvent(
+              {
+                stage: 'MESSAGE_EXTRACTED',
+                channel: 'messenger',
+                tenantUid,
+                connectionId,
+                pageId,
+                externalId: pageId,
+                eventId: eventKey,
+                success: true,
+                detail: `Extracted Messenger ${postbackTitle || postbackPayload ? 'postback' : imageAttachment ? 'image' : 'text'} event`,
+              },
+              false
+            );
+
             const image = imageAttachment
               ? await fetchMetaImageAsBase64(imageAttachment.payload.url)
               : null;
@@ -703,6 +908,23 @@ export async function processMetaWebhookPost(
 
             const historyKey = `${tenantUid}:page_${pageId}`;
             const history = getTenantConversationHistory(historyKey, 'messenger', senderId);
+
+            // Stage 8: AI_REQUEST_STARTED
+            const aiStartMs = Date.now();
+            await recordDiagnosticEvent(
+              {
+                stage: 'AI_REQUEST_STARTED',
+                channel: 'messenger',
+                tenantUid,
+                connectionId,
+                pageId,
+                externalId: pageId,
+                eventId: eventKey,
+                success: true,
+                detail: `AI request started for ${messengerBusiness.businessName || 'workspace'}`,
+              },
+              false
+            );
 
             const aiResult = await runAiChat(
               {
@@ -715,7 +937,30 @@ export async function processMetaWebhookPost(
               params.clientIp
             );
 
-            if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+            const aiDurationMs = Date.now() - aiStartMs;
+            const aiOk = aiResult.status === 200 && Array.isArray(aiResult.data.replies);
+
+            // Stage 9: AI_RESPONSE_RECEIVED
+            await recordDiagnosticEvent(
+              {
+                stage: 'AI_RESPONSE_RECEIVED',
+                channel: 'messenger',
+                tenantUid,
+                connectionId,
+                pageId,
+                externalId: pageId,
+                eventId: eventKey,
+                httpStatus: aiResult.status,
+                durationMs: aiDurationMs,
+                success: aiOk,
+                detail: aiOk
+                  ? `AI response received in ${aiDurationMs}ms`
+                  : `AI response error (HTTP ${aiResult.status})`,
+              },
+              !aiOk
+            );
+
+            if (!aiOk) {
               const errMsg = redactSensitiveTokens(
                 String(aiResult.data?.error || 'No AI reply returned')
               ).slice(0, 220);
@@ -725,6 +970,17 @@ export async function processMetaWebhookPost(
                 error: errMsg,
               });
               await updateWebhookEventStatus(eventKey, 'failed', errMsg);
+              if (tenantUid && connectionId) {
+                await updateChannelConnectionMetadata({
+                  uid: tenantUid,
+                  connectionId,
+                  updates: {
+                    lastReplyStatus: 'failed',
+                    lastReplyFailureAt: new Date().toISOString(),
+                    lastReplyError: `AI failed: ${errMsg}`,
+                  },
+                }).catch(() => {});
+              }
               await recordDiagnosticEvent(
                 {
                   stage: 'REPLY_SEND_FAILED',
@@ -734,7 +990,9 @@ export async function processMetaWebhookPost(
                   externalId: pageId,
                   pageId,
                   eventId: eventKey,
+                  httpStatus: aiResult.status,
                   success: false,
+                  errorCode: 'AI_GENERATION_FAILED',
                   detail: `AI generation failed (HTTP ${aiResult.status}): ${errMsg}`,
                 },
                 true
@@ -750,6 +1008,22 @@ export async function processMetaWebhookPost(
 
             if (!combinedReply) continue;
 
+            // Stage 10: REPLY_SEND_STARTED
+            await recordDiagnosticEvent(
+              {
+                stage: 'REPLY_SEND_STARTED',
+                channel: 'messenger',
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                pageId,
+                eventId: eventKey,
+                success: true,
+                detail: `Sending Messenger reply for Page ${pageId}`,
+              },
+              false
+            );
+
             const sendRes = await sendMessengerReply(senderId, combinedReply, pageToken);
             if (sendRes.ok) {
               handled += 1;
@@ -762,6 +1036,7 @@ export async function processMetaWebhookPost(
                 Boolean(image)
               );
               await updateWebhookEventStatus(eventKey, 'sent');
+              await recordPageReplySuccessMetadata({ uid: tenantUid, connectionId });
               await recordReplyLog({
                 tenantUid,
                 connectionId,
@@ -774,6 +1049,7 @@ export async function processMetaWebhookPost(
                 botReply: combinedReply,
                 status: 'sent',
               });
+              // Stage 11: REPLY_SEND_SUCCESS
               await recordDiagnosticEvent(
                 {
                   stage: 'REPLY_SEND_SUCCESS',
@@ -787,7 +1063,7 @@ export async function processMetaWebhookPost(
                   success: true,
                   detail: `Messenger reply sent for Page ${pageId}`,
                 },
-                false
+                true
               );
             } else {
               deliveryFailed += 1;
@@ -806,6 +1082,7 @@ export async function processMetaWebhookPost(
                 status: 'failed',
                 errorNote: sendRes.errorMessage,
               });
+              // Stage 12: REPLY_SEND_FAILED
               await recordDiagnosticEvent(
                 {
                   stage: 'REPLY_SEND_FAILED',
@@ -874,6 +1151,39 @@ export async function processMetaWebhookPost(
             const image = photoUrl ? await fetchMetaImageAsBase64(photoUrl) : null;
             if (!messageText && !image) continue;
 
+            await recordDiagnosticEvent(
+              {
+                stage: 'MESSAGE_EXTRACTED',
+                channel: 'facebook_comment',
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                pageId,
+                eventId: commentEventKey,
+                commentId,
+                success: true,
+                detail: `Extracted Facebook comment event (${image ? 'photo' : 'text'})`,
+              },
+              false
+            );
+
+            const commentAiStart = Date.now();
+            await recordDiagnosticEvent(
+              {
+                stage: 'AI_REQUEST_STARTED',
+                channel: 'facebook_comment',
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                pageId,
+                eventId: commentEventKey,
+                commentId,
+                success: true,
+                detail: `AI comment request started for ${commentBusiness.businessName || 'workspace'}`,
+              },
+              false
+            );
+
             const aiResult = await runAiChat(
               {
                 business: commentBusiness,
@@ -885,7 +1195,30 @@ export async function processMetaWebhookPost(
               params.clientIp
             );
 
-            if (aiResult.status !== 200 || !Array.isArray(aiResult.data.replies)) {
+            const commentAiMs = Date.now() - commentAiStart;
+            const commentAiOk = aiResult.status === 200 && Array.isArray(aiResult.data.replies);
+
+            await recordDiagnosticEvent(
+              {
+                stage: 'AI_RESPONSE_RECEIVED',
+                channel: 'facebook_comment',
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                pageId,
+                eventId: commentEventKey,
+                commentId,
+                httpStatus: aiResult.status,
+                durationMs: commentAiMs,
+                success: commentAiOk,
+                detail: commentAiOk
+                  ? `AI comment response received in ${commentAiMs}ms`
+                  : `AI comment response error (HTTP ${aiResult.status})`,
+              },
+              !commentAiOk
+            );
+
+            if (!commentAiOk) {
               const errMsg = redactSensitiveTokens(
                 String(aiResult.data?.error || 'No AI comment reply returned')
               ).slice(0, 220);
@@ -898,8 +1231,10 @@ export async function processMetaWebhookPost(
                   connectionId,
                   externalId: pageId,
                   pageId,
+                  eventId: commentEventKey,
                   commentId,
                   success: false,
+                  errorCode: 'AI_GENERATION_FAILED',
                   detail: `Comment AI generation failed: ${errMsg}`,
                 },
                 true
@@ -914,10 +1249,27 @@ export async function processMetaWebhookPost(
               .trim();
             if (!combined) continue;
 
+            await recordDiagnosticEvent(
+              {
+                stage: 'REPLY_SEND_STARTED',
+                channel: 'facebook_comment',
+                tenantUid,
+                connectionId,
+                externalId: pageId,
+                pageId,
+                eventId: commentEventKey,
+                commentId,
+                success: true,
+                detail: `Sending comment reply on Page ${pageId}`,
+              },
+              false
+            );
+
             const sendRes = await sendFacebookCommentReply(commentId, combined, pageToken);
             if (sendRes.ok) {
               handled += 1;
               await updateWebhookEventStatus(commentEventKey, 'sent');
+              await recordPageReplySuccessMetadata({ uid: tenantUid, connectionId });
               await recordReplyLog({
                 tenantUid,
                 connectionId,
@@ -938,12 +1290,13 @@ export async function processMetaWebhookPost(
                   connectionId,
                   externalId: pageId,
                   pageId,
+                  eventId: commentEventKey,
                   commentId,
                   httpStatus: sendRes.httpStatus,
                   success: true,
                   detail: `Comment reply posted on Page ${pageId}`,
                 },
-                false
+                true
               );
             } else {
               deliveryFailed += 1;
@@ -970,6 +1323,7 @@ export async function processMetaWebhookPost(
                   connectionId,
                   externalId: pageId,
                   pageId,
+                  eventId: commentEventKey,
                   commentId,
                   httpStatus: sendRes.httpStatus,
                   success: false,

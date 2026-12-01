@@ -129,7 +129,15 @@ export interface MirrorBotChannelConnection {
   commentsEnabled?: boolean;
   webhookSubscription?: ChannelWebhookSubscriptionInfo;
   tokenExpiresAt?: string;
+  tokenValid?: boolean;
+  tokenVerifiedAt?: string;
+  tokenErrorCode?: string;
+  tokenErrorSubcode?: string;
   grantedScopes?: string[];
+  lastReplyStatus?: 'sent' | 'failed' | 'none';
+  lastReplySuccessAt?: string;
+  lastReplyFailureAt?: string;
+  lastReplyError?: string;
   lastError?: string;
   createdAt: string;
   connectedAt: string;
@@ -154,6 +162,15 @@ export interface SafeFacebookPageConnection {
   connectedAt: string;
   updatedAt: string;
   tokenExpiresAt?: string;
+  tokenValid?: boolean;
+  tokenVerifiedAt?: string;
+  tokenErrorCode?: string;
+  tokenErrorSubcode?: string;
+  grantedScopes?: string[];
+  lastReplyStatus: 'sent' | 'failed' | 'none';
+  lastReplySuccessAt?: string;
+  lastReplyFailureAt?: string;
+  lastReplyError?: string;
   lastError?: string;
   feedErrorMessage?: string;
 }
@@ -270,6 +287,7 @@ export interface ResolvedChannelRouteResult {
   reason?:
     | 'firestore_unavailable'
     | 'route_not_found'
+    | 'route_conflict'
     | 'connection_not_found'
     | 'connection_disconnected'
     | 'token_error'
@@ -390,9 +408,12 @@ function stripUndefinedDeep<T>(value: T): T {
 
 export type DiagnosticStage =
   | 'WEBHOOK_RECEIVED'
+  | 'WEBHOOK_SIGNATURE_VALIDATED'
   | 'WEBHOOK_VALIDATED'
   | 'TENANT_RESOLVED'
   | 'CONNECTION_VALIDATED'
+  | 'PAGE_TOKEN_VALIDATED'
+  | 'MESSENGER_SUBSCRIPTION_VALIDATED'
   | 'MESSAGE_EXTRACTED'
   | 'CUSTOMER_IDENTIFIED'
   | 'KNOWLEDGE_BASE_LOADED'
@@ -1677,9 +1698,24 @@ function normalizeConnectionDoc(raw: Record<string, any>): MirrorBotChannelConne
       channel === 'facebook_page' ? raw?.commentsEnabled !== false : undefined,
     webhookSubscription: sub,
     tokenExpiresAt: typeof raw?.tokenExpiresAt === 'string' ? raw.tokenExpiresAt : undefined,
+    tokenValid: typeof raw?.tokenValid === 'boolean' ? raw.tokenValid : undefined,
+    tokenVerifiedAt: typeof raw?.tokenVerifiedAt === 'string' ? raw.tokenVerifiedAt : undefined,
+    tokenErrorCode: typeof raw?.tokenErrorCode === 'string' ? raw.tokenErrorCode : undefined,
+    tokenErrorSubcode:
+      typeof raw?.tokenErrorSubcode === 'string' ? raw.tokenErrorSubcode : undefined,
     grantedScopes: Array.isArray(raw?.grantedScopes)
       ? raw.grantedScopes.map((s: unknown) => String(s)).filter(Boolean)
       : undefined,
+    lastReplyStatus:
+      raw?.lastReplyStatus === 'sent' || raw?.lastReplyStatus === 'failed'
+        ? raw.lastReplyStatus
+        : 'none',
+    lastReplySuccessAt:
+      typeof raw?.lastReplySuccessAt === 'string' ? raw.lastReplySuccessAt : undefined,
+    lastReplyFailureAt:
+      typeof raw?.lastReplyFailureAt === 'string' ? raw.lastReplyFailureAt : undefined,
+    lastReplyError:
+      typeof raw?.lastReplyError === 'string' ? redactSensitiveTokens(raw.lastReplyError) : '',
     lastError:
       typeof raw?.lastError === 'string' ? redactSensitiveTokens(raw.lastError) : '',
     createdAt,
@@ -1706,6 +1742,279 @@ export async function listConnectionsForUid(uid: string): Promise<MirrorBotChann
     console.error('[metaStore] Failed to list connections for uid:', err?.message || err);
     return [];
   }
+}
+
+/**
+ * Admin-only helper: retrieves all non-disconnected channel connections across ALL tenants
+ * from Firestore so multi-customer diagnostics can inspect every customer's Page independently.
+ */
+export async function listAllActiveConnections(
+  channel?: PersistedChannelKind,
+  limit = 500
+): Promise<MirrorBotChannelConnection[]> {
+  if (!isFirebaseAdminConfigured()) return [];
+  try {
+    const store = createFirebaseAdminStore();
+    const docs = await store.listDocs(CONNECTIONS_COLLECTION, limit);
+    const out: MirrorBotChannelConnection[] = [];
+    for (const d of docs) {
+      const normalized = normalizeConnectionDoc(d);
+      if (!normalized || normalized.status === 'disconnected') continue;
+      if (channel && normalized.channel !== channel) continue;
+      out.push(normalized);
+    }
+    return out.sort((a, b) => (b.connectedAt || '').localeCompare(a.connectedAt || ''));
+  } catch (err: any) {
+    console.error('[metaStore] Failed to list all active connections:', err?.message || err);
+    return [];
+  }
+}
+
+export interface FacebookPageLiveVerificationResult {
+  checkedAt: string;
+  pageId: string;
+  tokenValid: boolean;
+  pageIdMatches: boolean;
+  returnedPageId?: string;
+  returnedPageName?: string;
+  tokenType?: string;
+  tokenExpiresAt?: string;
+  debugTokenChecked: boolean;
+  grantedScopes: string[];
+  missingRequiredScopes: string[];
+  hasPagesShowList: boolean;
+  hasPagesManageMetadata: boolean;
+  hasPagesMessaging: boolean;
+  hasPagesReadEngagement: boolean;
+  hasPagesManageEngagement: boolean;
+  subscribedAppsChecked: boolean;
+  appSubscribedToPage: boolean;
+  subscribedFields: string[];
+  messagesSubscribed: boolean;
+  postbacksSubscribed: boolean;
+  feedSubscribed: boolean;
+  httpStatus?: number;
+  errorCode?: string;
+  errorSubcode?: string;
+  errorMessage?: string;
+  fbtraceId?: string;
+}
+
+const REQUIRED_FACEBOOK_PAGE_SCOPES = [
+  'pages_show_list',
+  'pages_manage_metadata',
+  'pages_messaging',
+  'pages_read_engagement',
+  'pages_manage_engagement',
+] as const;
+
+/**
+ * Independently verifies a single Facebook Page's live Meta token and Page-level webhook
+ * subscriptions using ONLY that Page's own decrypted Page Access Token.
+ * Never touches or falls back to any other Page's token. Never returns or logs raw tokens.
+ */
+export async function verifyFacebookPageConnectionLive(params: {
+  pageId: string;
+  accessToken: string;
+  appId?: string;
+  appSecret?: string;
+  graphVersion?: string;
+}): Promise<FacebookPageLiveVerificationResult> {
+  const checkedAt = new Date().toISOString();
+  const expectedPageId = String(params.pageId || '').trim();
+  const token = String(params.accessToken || '').trim();
+  const graphVersion = params.graphVersion || getGraphApiVersion();
+  const appId = String(params.appId || process.env.META_APP_ID || '').trim();
+  const appSecret = String(params.appSecret || process.env.META_APP_SECRET || '').trim();
+
+  const baseResult: FacebookPageLiveVerificationResult = {
+    checkedAt,
+    pageId: expectedPageId,
+    tokenValid: false,
+    pageIdMatches: false,
+    debugTokenChecked: false,
+    grantedScopes: [],
+    missingRequiredScopes: [...REQUIRED_FACEBOOK_PAGE_SCOPES],
+    hasPagesShowList: false,
+    hasPagesManageMetadata: false,
+    hasPagesMessaging: false,
+    hasPagesReadEngagement: false,
+    hasPagesManageEngagement: false,
+    subscribedAppsChecked: false,
+    appSubscribedToPage: false,
+    subscribedFields: [],
+    messagesSubscribed: false,
+    postbacksSubscribed: false,
+    feedSubscribed: false,
+  };
+
+  if (!expectedPageId || !token) {
+    return {
+      ...baseResult,
+      errorCode: 'TOKEN_MISSING',
+      errorMessage: 'Decrypted Page access token is missing for this Page.',
+    };
+  }
+
+  // 1. Validate token ownership via GET /me?fields=id,name,category (Authorization header)
+  try {
+    const meResp = await fetch(
+      `https://graph.facebook.com/${graphVersion}/me?fields=id,name,category`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const meJson = (await meResp.json().catch(() => ({}))) as any;
+    baseResult.httpStatus = meResp.status;
+
+    if (!meResp.ok || meJson?.error) {
+      baseResult.errorCode = meJson?.error?.code !== undefined ? String(meJson.error.code) : `HTTP_${meResp.status}`;
+      baseResult.errorSubcode =
+        meJson?.error?.error_subcode !== undefined ? String(meJson.error.error_subcode) : undefined;
+      baseResult.fbtraceId = meJson?.error?.fbtrace_id ? String(meJson.error.fbtrace_id) : undefined;
+      baseResult.errorMessage = redactSensitiveTokens(
+        meJson?.error?.message || `Meta /me verification failed (HTTP ${meResp.status}).`
+      );
+      return baseResult;
+    }
+
+    const returnedId = String(meJson?.id || '').trim();
+    const returnedName = String(meJson?.name || '').trim();
+    baseResult.returnedPageId = returnedId || undefined;
+    baseResult.returnedPageName = returnedName || undefined;
+    baseResult.pageIdMatches = Boolean(returnedId && returnedId === expectedPageId);
+    baseResult.tokenValid = baseResult.pageIdMatches;
+
+    if (!baseResult.pageIdMatches) {
+      baseResult.errorCode = 'PAGE_ID_MISMATCH';
+      baseResult.errorMessage = `Token belongs to Page ID ${returnedId || 'unknown'}, not expected Page ID ${expectedPageId}.`;
+      return baseResult;
+    }
+  } catch (err: any) {
+    baseResult.errorCode = 'NETWORK_ERROR';
+    baseResult.errorMessage = redactSensitiveTokens(
+      err?.message || 'Network failure during Meta /me token check.'
+    );
+    return baseResult;
+  }
+
+  // 2. Inspect exact token scopes & validity via GET /debug_token (using appId|appSecret)
+  if (appId && appSecret) {
+    try {
+      const debugUrl = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
+      debugUrl.searchParams.set('input_token', token);
+      debugUrl.searchParams.set('access_token', `${appId}|${appSecret}`);
+      const debugResp = await fetch(debugUrl.toString());
+      const debugJson = (await debugResp.json().catch(() => ({}))) as any;
+
+      if (debugResp.ok && debugJson?.data && !debugJson?.error) {
+        baseResult.debugTokenChecked = true;
+        const d = debugJson.data;
+        const isValid = Boolean(d.is_valid);
+        baseResult.tokenValid = baseResult.pageIdMatches && isValid;
+        baseResult.tokenType = typeof d.type === 'string' ? d.type : undefined;
+        if (typeof d.expires_at === 'number' && d.expires_at > 0) {
+          baseResult.tokenExpiresAt = new Date(d.expires_at * 1000).toISOString();
+        }
+        const scopes = Array.isArray(d.scopes)
+          ? d.scopes.map((s: unknown) => String(s).trim()).filter(Boolean)
+          : [];
+        baseResult.grantedScopes = scopes;
+        const scopeSet = new Set(scopes);
+        baseResult.hasPagesShowList = scopeSet.has('pages_show_list');
+        baseResult.hasPagesManageMetadata = scopeSet.has('pages_manage_metadata');
+        baseResult.hasPagesMessaging = scopeSet.has('pages_messaging');
+        baseResult.hasPagesReadEngagement = scopeSet.has('pages_read_engagement');
+        baseResult.hasPagesManageEngagement = scopeSet.has('pages_manage_engagement');
+        baseResult.missingRequiredScopes = REQUIRED_FACEBOOK_PAGE_SCOPES.filter(
+          (reqScope) => !scopeSet.has(reqScope)
+        );
+        if (!isValid) {
+          baseResult.errorCode = d.error?.code ? String(d.error.code) : 'TOKEN_INVALID';
+          baseResult.errorSubcode = d.error?.subcode ? String(d.error.subcode) : undefined;
+          baseResult.errorMessage = redactSensitiveTokens(
+            d.error?.message || 'Meta debug_token reported this Page token is invalid or expired.'
+          );
+        }
+      } else if (debugJson?.error) {
+        baseResult.debugTokenChecked = true;
+        baseResult.errorCode = baseResult.errorCode || String(debugJson.error.code || 'DEBUG_TOKEN_ERROR');
+        baseResult.fbtraceId = baseResult.fbtraceId || debugJson.error.fbtrace_id;
+        baseResult.errorMessage =
+          baseResult.errorMessage ||
+          redactSensitiveTokens(debugJson.error.message || 'Meta debug_token inspection failed.');
+      }
+    } catch (err: any) {
+      baseResult.errorMessage =
+        baseResult.errorMessage ||
+        redactSensitiveTokens(err?.message || 'Network error during debug_token check.');
+    }
+  }
+
+  // 3. Inspect actual Page-level webhook subscriptions via GET /{pageId}/subscribed_apps
+  try {
+    const subResp = await fetch(
+      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(expectedPageId)}/subscribed_apps`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const subJson = (await subResp.json().catch(() => ({}))) as any;
+    baseResult.subscribedAppsChecked = true;
+
+    if (!subResp.ok || subJson?.error) {
+      baseResult.httpStatus = subResp.status;
+      baseResult.errorCode =
+        baseResult.errorCode ||
+        (subJson?.error?.code !== undefined ? String(subJson.error.code) : `HTTP_${subResp.status}`);
+      baseResult.errorSubcode =
+        baseResult.errorSubcode ||
+        (subJson?.error?.error_subcode !== undefined
+          ? String(subJson.error.error_subcode)
+          : undefined);
+      baseResult.fbtraceId =
+        baseResult.fbtraceId ||
+        (subJson?.error?.fbtrace_id ? String(subJson.error.fbtrace_id) : undefined);
+      baseResult.errorMessage =
+        baseResult.errorMessage ||
+        redactSensitiveTokens(
+          subJson?.error?.message ||
+            `Failed to read /${expectedPageId}/subscribed_apps (HTTP ${subResp.status}).`
+        );
+    } else {
+      const apps = Array.isArray(subJson?.data) ? subJson.data : [];
+      const matchedApp = appId
+        ? apps.find((entry: any) => String(entry?.id || '').trim() === appId) || apps[0]
+        : apps[0];
+      if (matchedApp) {
+        baseResult.appSubscribedToPage = appId
+          ? String(matchedApp?.id || '').trim() === appId
+          : true;
+        const fields = Array.isArray(matchedApp.subscribed_fields)
+          ? matchedApp.subscribed_fields.map((f: unknown) => String(f).trim()).filter(Boolean)
+          : [];
+        baseResult.subscribedFields = fields;
+        baseResult.messagesSubscribed =
+          baseResult.appSubscribedToPage && fields.includes('messages');
+        baseResult.postbacksSubscribed =
+          baseResult.appSubscribedToPage && fields.includes('messaging_postbacks');
+        baseResult.feedSubscribed = baseResult.appSubscribedToPage && fields.includes('feed');
+      } else {
+        baseResult.appSubscribedToPage = false;
+        baseResult.subscribedFields = [];
+        baseResult.messagesSubscribed = false;
+        baseResult.postbacksSubscribed = false;
+        baseResult.feedSubscribed = false;
+      }
+    }
+  } catch (err: any) {
+    baseResult.subscribedAppsChecked = true;
+    baseResult.errorMessage =
+      baseResult.errorMessage ||
+      redactSensitiveTokens(err?.message || 'Network error reading Page subscribed_apps.');
+  }
+
+  return baseResult;
 }
 
 export async function getConnectionSecretToken(secretRefOrConnId: string): Promise<string | null> {
@@ -2270,6 +2579,10 @@ export async function upsertChannelConnection(params: {
   accessToken: string;
   status: ConnectionStatus;
   tokenExpiresAt?: string;
+  tokenValid?: boolean;
+  tokenVerifiedAt?: string;
+  tokenErrorCode?: string;
+  tokenErrorSubcode?: string;
   grantedScopes?: string[];
   messengerEnabled?: boolean;
   commentsEnabled?: boolean;
@@ -2354,7 +2667,24 @@ export async function upsertChannelConnection(params: {
             : undefined,
         webhookSubscription: params.webhookSubscription,
         tokenExpiresAt: params.tokenExpiresAt,
-        grantedScopes: params.grantedScopes,
+        tokenValid:
+          params.tokenValid !== undefined
+            ? params.tokenValid
+            : params.status === 'token_error'
+              ? false
+              : existingConn?.tokenValid,
+        tokenVerifiedAt: params.tokenVerifiedAt || existingConn?.tokenVerifiedAt,
+        tokenErrorCode:
+          params.tokenErrorCode !== undefined ? params.tokenErrorCode : existingConn?.tokenErrorCode,
+        tokenErrorSubcode:
+          params.tokenErrorSubcode !== undefined
+            ? params.tokenErrorSubcode
+            : existingConn?.tokenErrorSubcode,
+        grantedScopes: params.grantedScopes || existingConn?.grantedScopes,
+        lastReplyStatus: existingConn?.lastReplyStatus || 'none',
+        lastReplySuccessAt: existingConn?.lastReplySuccessAt,
+        lastReplyFailureAt: existingConn?.lastReplyFailureAt,
+        lastReplyError: existingConn?.lastReplyError || '',
         lastError: params.lastError ? redactSensitiveTokens(params.lastError).slice(0, 260) : '',
         createdAt: prevCreatedAt,
         connectedAt:
@@ -2469,7 +2799,15 @@ export async function updateChannelConnectionMetadata(params: {
     webhookSubscription: ChannelWebhookSubscriptionInfo;
     lastError: string;
     tokenExpiresAt: string;
+    tokenValid: boolean;
+    tokenVerifiedAt: string;
+    tokenErrorCode: string;
+    tokenErrorSubcode: string;
     grantedScopes: string[];
+    lastReplyStatus: 'sent' | 'failed' | 'none';
+    lastReplySuccessAt: string;
+    lastReplyFailureAt: string;
+    lastReplyError: string;
   }>;
 }): Promise<{ connection: MirrorBotChannelConnection; workspace: MirrorBotWorkspaceRecord } | null> {
   const uid = String(params.uid || '').trim();
@@ -2506,8 +2844,30 @@ export async function updateChannelConnectionMetadata(params: {
       ...(params.updates.tokenExpiresAt !== undefined
         ? { tokenExpiresAt: params.updates.tokenExpiresAt }
         : {}),
+      ...(params.updates.tokenValid !== undefined ? { tokenValid: params.updates.tokenValid } : {}),
+      ...(params.updates.tokenVerifiedAt !== undefined
+        ? { tokenVerifiedAt: params.updates.tokenVerifiedAt }
+        : {}),
+      ...(params.updates.tokenErrorCode !== undefined
+        ? { tokenErrorCode: params.updates.tokenErrorCode }
+        : {}),
+      ...(params.updates.tokenErrorSubcode !== undefined
+        ? { tokenErrorSubcode: params.updates.tokenErrorSubcode }
+        : {}),
       ...(params.updates.grantedScopes !== undefined
         ? { grantedScopes: params.updates.grantedScopes }
+        : {}),
+      ...(params.updates.lastReplyStatus !== undefined
+        ? { lastReplyStatus: params.updates.lastReplyStatus }
+        : {}),
+      ...(params.updates.lastReplySuccessAt !== undefined
+        ? { lastReplySuccessAt: params.updates.lastReplySuccessAt }
+        : {}),
+      ...(params.updates.lastReplyFailureAt !== undefined
+        ? { lastReplyFailureAt: params.updates.lastReplyFailureAt }
+        : {}),
+      ...(params.updates.lastReplyError !== undefined
+        ? { lastReplyError: redactSensitiveTokens(params.updates.lastReplyError).slice(0, 260) }
         : {}),
       updatedAt: nowIso,
     };
@@ -2671,7 +3031,20 @@ export async function resolveConnectionByPageId(
     ]);
 
     let conn = directConnDoc ? normalizeConnectionDoc(directConnDoc) : null;
-    const routeUid = String(canonicalRoute?.uid || legacyRoute?.uid || conn?.uid || '').trim();
+    const canonicalUid = String(canonicalRoute?.uid || '').trim();
+    const legacyUid = String(legacyRoute?.uid || '').trim();
+
+    // Detect legacy vs canonical route conflict (cross-tenant corruption guard)
+    if (canonicalUid && legacyUid && canonicalUid !== legacyUid) {
+      return {
+        ok: false,
+        reason: 'route_conflict',
+        uid: canonicalUid,
+        connection: conn || undefined,
+      };
+    }
+
+    const routeUid = String(canonicalUid || legacyUid || conn?.uid || '').trim();
 
     if (!routeUid) {
       return { ok: false, reason: 'route_not_found' };
@@ -2692,11 +3065,17 @@ export async function resolveConnectionByPageId(
       return { ok: false, reason: 'connection_not_found', uid: routeUid };
     }
 
-    // Strict ownership cross-check between route index and connection record
-    if (canonicalRoute?.uid && canonicalRoute.uid !== conn.uid) {
+    // Strict ownership cross-checks between canonical route, legacy route, connection record, and secretRef
+    if (canonicalUid && canonicalUid !== conn.uid) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (legacyUid && legacyUid !== conn.uid) {
       return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
     }
     if (conn.externalId !== cleanId) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
+    if (conn.secretRef && conn.secretRef !== conn.connectionId) {
       return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
     }
     if (conn.status === 'disconnected') {
@@ -2710,6 +3089,10 @@ export async function resolveConnectionByPageId(
       getWorkspaceByUid(conn.uid, { bypassCache: true }),
       getConnectionSecretToken(conn.secretRef || conn.connectionId),
     ]);
+
+    if (!workspace || workspace.uid !== conn.uid) {
+      return { ok: false, reason: 'ownership_mismatch', uid: conn.uid, connection: conn };
+    }
 
     // Legacy fallback ONLY if the workspace's own legacy facebookPage matches this exact pageId
     const accessToken =
@@ -3090,6 +3473,15 @@ function toSafeFacebookPageConnection(conn: MirrorBotChannelConnection): SafeFac
     connectedAt: conn.connectedAt,
     updatedAt: conn.updatedAt || conn.connectedAt,
     tokenExpiresAt: conn.tokenExpiresAt,
+    tokenValid: conn.tokenValid,
+    tokenVerifiedAt: conn.tokenVerifiedAt,
+    tokenErrorCode: conn.tokenErrorCode,
+    tokenErrorSubcode: conn.tokenErrorSubcode,
+    grantedScopes: conn.grantedScopes,
+    lastReplyStatus: conn.lastReplyStatus || 'none',
+    lastReplySuccessAt: conn.lastReplySuccessAt,
+    lastReplyFailureAt: conn.lastReplyFailureAt,
+    lastReplyError: conn.lastReplyError || undefined,
     lastError: conn.lastError || sub?.errorMessage || undefined,
     feedErrorMessage: sub?.feedErrorMessage || undefined,
   };

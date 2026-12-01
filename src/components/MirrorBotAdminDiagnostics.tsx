@@ -9,7 +9,6 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  Wrench,
   XCircle,
 } from 'lucide-react';
 import { auth } from '../utils/firebase';
@@ -37,10 +36,22 @@ interface DiagnosticEvent {
 
 interface PageInspectionItem {
   connectionId: string;
+  tenantUid?: string;
+  businessName?: string | null;
+  autoReplyEnabled?: boolean;
+  messengerEnabled?: boolean;
+  commentsEnabled?: boolean;
+  routeValid?: boolean;
+  routeReason?: string | null;
+  lastReplyStatus?: 'sent' | 'failed' | 'none';
+  lastReplySuccessAt?: string | null;
+  lastReplyFailureAt?: string | null;
+  lastReplyError?: string | null;
   pageId: string | null;
   pageName: string | null;
   status: string;
   tokenValid: boolean;
+  pageIdMatches?: boolean;
   tokenType: string | null;
   expiresAt: string | null;
   scopes: string[];
@@ -52,8 +63,8 @@ interface PageInspectionItem {
   messagesSubscribed: boolean;
   postbacksSubscribed: boolean;
   feedSubscribed: boolean;
-  error: { code?: number; subcode?: number; message?: string; fbtraceId?: string } | null;
-  subscriptionError?: { code?: number; subcode?: number; message?: string; fbtraceId?: string } | null;
+  error: { code?: number | string; subcode?: number | string; message?: string; fbtraceId?: string } | null;
+  subscriptionError?: { code?: number | string; subcode?: number | string; message?: string; fbtraceId?: string } | null;
 }
 
 interface WhatsAppInspectionItem {
@@ -190,11 +201,10 @@ export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps>
     }
   };
 
-  const handleResubscribePage = async (connectionId?: string, pageId?: string | null) => {
+  const handleResubscribePage = async (connectionId: string, pageId: string | null) => {
     const idToken = await auth.currentUser?.getIdToken().catch(() => null);
-    if (!idToken) return;
-    const key = connectionId || 'primary_page';
-    setResubscribingId(key);
+    if (!idToken || !connectionId) return;
+    setResubscribingId(connectionId);
     setNotice(null);
     try {
       const res = await fetch('/api/mirrorbot/meta-diagnostics', {
@@ -205,7 +215,7 @@ export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps>
         },
         body: JSON.stringify({
           action: 'resubscribe_page',
-          ...(connectionId ? { connectionId } : {}),
+          connectionId,
           ...(pageId ? { pageId } : {}),
         }),
       });
@@ -374,20 +384,6 @@ export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps>
             >
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               <span>{t('Run Full Live Check', 'ফুল লাইভ চেক চালান')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleResubscribePage()}
-              disabled={resubscribingId !== null}
-              className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0B0D0C] px-3.5 py-2 text-xs font-semibold text-[#F5F7F2] hover:border-[#B7F34A]/50 disabled:opacity-50 cursor-pointer"
-            >
-              {resubscribingId === 'primary_page' ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Wrench size={14} />
-              )}
-              <span>{t('Re-Subscribe Page Webhook', 'পেজ ওয়েবহুক রি-সাবস্ক্রাইব')}</span>
             </button>
 
             <button
@@ -561,31 +557,58 @@ export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps>
                         Connected Facebook Pages ({data.connectedPages.length})
                       </h4>
                       <div className="divide-y divide-white/[0.06]">
-                        {data.connectedPages.map((p) => (
-                          <div key={p.connectionId} className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-2 text-[11px]">
-                            <div className="min-w-0 space-y-0.5">
-                              <p className="font-semibold text-[#F5F7F2] truncate">
-                                {p.pageName || p.pageId}
-                              </p>
-                              <p className="text-[#9AA49C] font-mono">
-                                ID: {p.pageId} · messages:{p.messagesSubscribed ? 'OK' : 'NO'} · feed:{p.feedSubscribed ? 'OK' : 'NO'}
-                              </p>
-                              {(p.error?.message || p.subscriptionError?.message) && (
-                                <p className="text-red-300 break-words">
-                                  {p.error?.message || p.subscriptionError?.message}
+                        {data.connectedPages.map((p) => {
+                          const isOwnPage =
+                            !p.tenantUid || p.tenantUid === auth.currentUser?.uid;
+                          return (
+                            <div
+                              key={p.connectionId}
+                              className="py-2 first:pt-0 last:pb-0 flex items-start justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-semibold text-[#F5F7F2] truncate">
+                                    {p.pageName || p.pageId}
+                                  </p>
+                                  {renderStatusBadge(p.status)}
+                                  {p.businessName && (
+                                    <span className="text-[10px] text-[#9AA49C]">
+                                      ({p.businessName})
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[#9AA49C] font-mono">
+                                  ID:{p.pageId} · route:{p.routeValid ? 'OK' : p.routeReason || 'ERR'} · token:{p.tokenValid ? 'OK' : 'ERR'} · msg:{p.messagesSubscribed ? 'OK' : 'NO'} · feed:{p.feedSubscribed ? 'OK' : 'NO'}
                                 </p>
+                                <p className="text-[#7E8880] font-mono text-[10px]">
+                                  {p.tenantUid ? `uid:${p.tenantUid.slice(0, 12)} · ` : ''}
+                                  autoReply:{p.autoReplyEnabled === false ? 'OFF' : 'ON'} · lastReply:
+                                  {p.lastReplyStatus || 'none'}
+                                  {p.lastReplySuccessAt
+                                    ? ` (${new Date(p.lastReplySuccessAt).toLocaleTimeString()})`
+                                    : p.lastReplyFailureAt
+                                      ? ` (fail ${new Date(p.lastReplyFailureAt).toLocaleTimeString()})`
+                                      : ''}
+                                </p>
+                                {(p.error?.message || p.subscriptionError?.message || p.lastReplyError) && (
+                                  <p className="text-red-300 break-words">
+                                    {p.error?.message || p.subscriptionError?.message || p.lastReplyError}
+                                  </p>
+                                )}
+                              </div>
+                              {isOwnPage && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleResubscribePage(p.connectionId, p.pageId)}
+                                  disabled={resubscribingId !== null}
+                                  className="shrink-0 rounded border border-white/[0.12] px-2 py-1 text-[10px] font-semibold text-[#B7F34A] hover:border-[#B7F34A]/50 cursor-pointer disabled:opacity-50"
+                                >
+                                  {resubscribingId === p.connectionId ? '...' : 'Re-sub'}
+                                </button>
                               )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleResubscribePage(p.connectionId, p.pageId)}
-                              disabled={resubscribingId !== null}
-                              className="shrink-0 rounded border border-white/[0.12] px-2 py-1 text-[10px] font-semibold text-[#B7F34A] hover:border-[#B7F34A]/50 cursor-pointer disabled:opacity-50"
-                            >
-                              {resubscribingId === p.connectionId ? '...' : 'Re-sub'}
-                            </button>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -633,7 +656,7 @@ export const MirrorBotAdminDiagnostics: React.FC<MirrorBotAdminDiagnosticsProps>
 
               <div className="space-y-2">
                 <h4 className="text-xs font-bold text-[#F5F7F2]">
-                  Recent 11-Stage Multi-Tenant Trace Logs ({data.diagnosticEvents.length})
+                  Recent 12-Stage Multi-Tenant Trace Logs ({data.diagnosticEvents.length})
                 </h4>
                 {data.diagnosticEvents.length === 0 ? (
                   <p className="text-xs text-[#707A72]">

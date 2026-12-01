@@ -34,6 +34,7 @@ import { MirrorBotOverview, MirrorBotSectionTab } from './MirrorBotOverview';
 import {
   MetaChannel,
   MirrorBotConnectionPanel,
+  PageConnectionTestResult,
   PendingSelection,
   SafeFacebookPageConnection,
   SafeWhatsAppConnection,
@@ -168,6 +169,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   const [syncingEnvWa, setSyncingEnvWa] = useState(false);
   const [resubscribingConnectionId, setResubscribingConnectionId] = useState<string | null>(null);
   const [disconnectingConnectionId, setDisconnectingConnectionId] = useState<string | null>(null);
+  const [testingConnectionId, setTestingConnectionId] = useState<string | null>(null);
+  const [pageTestResults, setPageTestResults] = useState<Record<string, PageConnectionTestResult>>(
+    {}
+  );
+  const [geminiReady, setGeminiReady] = useState<boolean | null>(null);
   const [togglingChannelKey, setTogglingChannelKey] = useState<string | null>(null);
 
   const lastHandledOAuthSigRef = useRef<string>('');
@@ -365,6 +371,9 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       if (res.ok && data?.success) {
         if (typeof data.metaOAuthConfigured === 'boolean') {
           setMetaOAuthConfigured(data.metaOAuthConfigured);
+        }
+        if (typeof data.geminiReady === 'boolean') {
+          setGeminiReady(data.geminiReady);
         }
         setEnvWhatsAppConfigured(Boolean(data.envWhatsAppConfigured));
         setEnvWhatsAppPhoneId(
@@ -1353,6 +1362,66 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
       });
     } finally {
       setResubscribingConnectionId(null);
+    }
+  };
+
+  const handleTestPageConnection = async (connectionId: string) => {
+    if (!auth.currentUser || !user?.uid || testingConnectionId) return;
+    setTestingConnectionId(connectionId);
+    setNotice(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/mirrorbot/meta-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ action: 'test_page_connection', connectionId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.workspace) {
+        mergeBackendWorkspace(data.workspace, 'status');
+      }
+      if (res.ok && data?.checks) {
+        const result: PageConnectionTestResult = {
+          success: Boolean(data.success),
+          connectionId: String(data.connectionId || connectionId),
+          pageId: String(data.pageId || ''),
+          pageName: String(data.pageName || ''),
+          checkedAt: String(data.checkedAt || new Date().toISOString()),
+          checks: data.checks,
+          error: data.error,
+          errorCode: data.errorCode,
+          errorSubcode: data.errorSubcode,
+          fbtraceId: data.fbtraceId,
+        };
+        setPageTestResults((prev) => ({ ...prev, [connectionId]: result }));
+        setNotice({
+          type: result.checks.canReceiveAndReply ? 'success' : 'error',
+          text: result.checks.canReceiveAndReply
+            ? t(
+                `${result.pageName || result.pageId} passed live token, routing & Messenger webhook verification!`,
+                `${result.pageName || result.pageId} লাইভ টোকেন, রাউটিং ও মেসেঞ্জার ওয়েবহুক টেস্টে সফল!`
+              )
+            : result.error ||
+              t(
+                'Live test found a configuration issue on this Page. Review the details below.',
+                'লাইভ টেস্টে এই পেজে একটি সমস্যা পাওয়া গেছে। নিচে বিস্তারিত দেখুন।'
+              ),
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text:
+            data?.error ||
+            t('Could not test this Facebook Page connection.', 'এই ফেসবুক পেজ টেস্ট করা যায়নি।'),
+        });
+      }
+    } catch {
+      setNotice({
+        type: 'error',
+        text: t('Network error while testing Page connection.', 'পেজ কানেকশন টেস্ট করার সময় নেটওয়ার্ক সমস্যা হয়েছে।'),
+      });
+    } finally {
+      setTestingConnectionId(null);
     }
   };
 
@@ -2672,16 +2741,21 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
           waLabel={waLabel}
           facebookPages={connectedFacebookPages}
           whatsappAccounts={connectedWhatsAppAccounts}
+          autoReplyEnabled={autoReplyEnabled}
+          geminiReady={geminiReady}
           loadingStatus={loadingStatus}
           connectingChannel={connectingChannel}
           resubscribingConnectionId={resubscribingConnectionId}
           disconnectingConnectionId={disconnectingConnectionId}
+          testingConnectionId={testingConnectionId}
+          pageTestResults={pageTestResults}
           togglingChannelKey={togglingChannelKey}
           pendingSelection={pendingSelection}
           onCancelSelection={() => setPendingSelection(null)}
           onConnectChannel={handleConnectChannel}
           onDisconnect={handleDisconnect}
           onResubscribeConnection={handleResubscribeConnection}
+          onTestPageConnection={handleTestPageConnection}
           onTogglePageChannel={handleTogglePageChannel}
           onSelectPage={handleSelectPage}
           onSelectPages={handleSelectPages}

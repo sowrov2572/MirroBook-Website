@@ -2,6 +2,7 @@ import {
   sanitizeAiPersonality,
   sanitizeBusinessIdentity,
 } from '../../_lib/aiPromptBuilder.js';
+import { getGeminiApiKey } from '../../_lib/gemini.js';
 import {
   ChannelOwnershipConflictError,
   PersistenceUnavailableError,
@@ -11,9 +12,11 @@ import {
   getGraphApiVersion,
   getOAuthSession,
   getWhatsAppEnvConfig,
+  getWorkspaceByUid,
   isGmailCaller,
   listConnectionsForUid,
   recordDiagnosticEvent,
+  resolveConnectionByPageId,
   sanitizeKnowledgeItems,
   saveWorkspaceByUid,
   subscribeFacebookPageWebhook,
@@ -23,6 +26,7 @@ import {
   updateChannelConnectionMetadata,
   upsertChannelConnection,
   verifyCallerAuth,
+  verifyFacebookPageConnectionLive,
   type ConnectionStatus,
   type PageSubscriptionResult,
   type WabaSubscriptionResult,
@@ -142,7 +146,7 @@ async function discoverWabaIdFromToken(accessToken: string): Promise<string> {
 
 async function inspectTokenMetadata(
   inputToken: string
-): Promise<{ expiresAt?: string; grantedScopes?: string[] }> {
+): Promise<{ isValid?: boolean; expiresAt?: string; grantedScopes?: string[] }> {
   const appId = (process.env.META_APP_ID || '').trim();
   const appSecret = (process.env.META_APP_SECRET || '').trim();
   if (!inputToken || !appId || !appSecret) return {};
@@ -155,6 +159,7 @@ async function inspectTokenMetadata(
     const json: any = await res.json().catch(() => null);
     const data = json?.data;
     if (!res.ok || !data) return {};
+    const isValid = typeof data.is_valid === 'boolean' ? data.is_valid : undefined;
     const expiresAt =
       typeof data.expires_at === 'number'
         ? data.expires_at === 0
@@ -164,7 +169,7 @@ async function inspectTokenMetadata(
     const grantedScopes = Array.isArray(data.scopes)
       ? data.scopes.map((s: unknown) => String(s)).filter(Boolean)
       : undefined;
-    return { expiresAt, grantedScopes };
+    return { isValid, expiresAt, grantedScopes };
   } catch {
     return {};
   }
@@ -422,6 +427,10 @@ export async function processMetaConnect(
         const warning = buildPageSubscriptionWarning(subResult, page.name);
         if (warning) warnings.push(warning);
 
+        const isTokenErr =
+          subResult.httpStatus === 401 ||
+          subResult.errorCode === '190' ||
+          tokenMeta.isValid === false;
         const { connection, workspace } = await upsertChannelConnection({
           uid,
           channel: 'facebook_page',
@@ -429,8 +438,12 @@ export async function processMetaConnect(
           displayName: page.name,
           category: page.category,
           accessToken: page.accessToken,
-          status,
+          status: isTokenErr ? 'token_error' : status,
           tokenExpiresAt: tokenMeta.expiresAt,
+          tokenValid: isTokenErr ? false : tokenMeta.isValid ?? subResult.subscribed,
+          tokenVerifiedAt: nowIso,
+          tokenErrorCode: isTokenErr ? subResult.errorCode || 'TOKEN_INVALID' : '',
+          tokenErrorSubcode: isTokenErr ? subResult.errorSubcode || '' : '',
           grantedScopes: tokenMeta.grantedScopes,
           messengerEnabled: true,
           commentsEnabled: true,
@@ -582,6 +595,10 @@ export async function processMetaConnect(
       const status = resolvePageConnectionStatus(subResult);
       const subscriptionWarning = buildPageSubscriptionWarning(subResult);
 
+      const isTokenErr =
+        subResult.httpStatus === 401 ||
+        subResult.errorCode === '190' ||
+        tokenMeta.isValid === false;
       const { connection, workspace } = await upsertChannelConnection({
         uid,
         channel: 'facebook_page',
@@ -589,8 +606,12 @@ export async function processMetaConnect(
         displayName: page.name,
         category: page.category,
         accessToken: page.accessToken,
-        status,
+        status: isTokenErr ? 'token_error' : status,
         tokenExpiresAt: tokenMeta.expiresAt,
+        tokenValid: isTokenErr ? false : tokenMeta.isValid ?? subResult.subscribed,
+        tokenVerifiedAt: nowIso,
+        tokenErrorCode: isTokenErr ? subResult.errorCode || 'TOKEN_INVALID' : '',
+        tokenErrorSubcode: isTokenErr ? subResult.errorSubcode || '' : '',
         grantedScopes: tokenMeta.grantedScopes,
         messengerEnabled: true,
         commentsEnabled: true,
@@ -1139,6 +1160,200 @@ export async function processMetaConnect(
         },
       };
     }
+  }
+
+  if (action === 'test_page_connection') {
+    const requestedConnId = String(body.connectionId || '').trim();
+    const requestedPageId = String(body.pageId || '').trim();
+    if (!requestedConnId && !requestedPageId) {
+      return {
+        status: 400,
+        data: { success: false, error: 'Missing connectionId or pageId to test.' },
+      };
+    }
+
+    const userConns = await listConnectionsForUid(uid);
+    const matches = userConns.filter((c) => {
+      if (c.channel !== 'facebook_page' || c.status === 'disconnected') return false;
+      if (requestedConnId && requestedPageId) {
+        return c.connectionId === requestedConnId && c.externalId === requestedPageId;
+      }
+      if (requestedConnId) return c.connectionId === requestedConnId;
+      return c.externalId === requestedPageId;
+    });
+
+    if (matches.length !== 1) {
+      return {
+        status: 404,
+        data: {
+          success: false,
+          error: 'Requested Facebook Page connection was not found in your workspace.',
+        },
+      };
+    }
+
+    const target = matches[0];
+    const [token, routeCheck, ws] = await Promise.all([
+      getConnectionSecretToken(target.secretRef || target.connectionId),
+      resolveConnectionByPageId(target.externalId),
+      getWorkspaceByUid(uid, { bypassCache: true }),
+    ]);
+
+    const geminiKey = getGeminiApiKey();
+    const geminiReady = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+    const routeValid = Boolean(routeCheck.ok && routeCheck.uid === uid);
+    const routeReason = routeCheck.ok
+      ? routeCheck.uid === uid
+        ? 'ok'
+        : 'ownership_mismatch'
+      : routeCheck.reason || 'route_not_found';
+
+    const liveCheck = await verifyFacebookPageConnectionLive({
+      pageId: target.externalId,
+      accessToken: token || '',
+    });
+
+    const nextStatus: ConnectionStatus = !liveCheck.tokenValid
+      ? 'token_error'
+      : liveCheck.messagesSubscribed
+        ? 'connected'
+        : 'webhook_error';
+
+    const messengerToggleOn = target.messengerEnabled !== false;
+    const commentsToggleOn = target.commentsEnabled !== false;
+    const aiAutoReplyEnabled = ws.autoReplyEnabled !== false;
+    const missingMessagingScope =
+      liveCheck.debugTokenChecked && !liveCheck.hasPagesMessaging;
+
+    const canReceiveAndReply = Boolean(
+      routeValid &&
+        liveCheck.tokenValid &&
+        liveCheck.pageIdMatches &&
+        !missingMessagingScope &&
+        liveCheck.messagesSubscribed &&
+        messengerToggleOn &&
+        aiAutoReplyEnabled &&
+        geminiReady
+    );
+
+    const safeError = !liveCheck.tokenValid
+      ? liveCheck.errorMessage || 'Page access token is invalid or does not match this Page.'
+      : missingMessagingScope
+        ? 'Page token is missing the pages_messaging permission.'
+        : !liveCheck.messagesSubscribed
+          ? liveCheck.errorMessage ||
+            'Messenger webhook (messages) is not subscribed on this Facebook Page.'
+          : !routeValid
+            ? `Firestore webhook routing check failed (${routeReason}).`
+            : '';
+
+    const updated = await updateChannelConnectionMetadata({
+      uid,
+      connectionId: target.connectionId,
+      updates: {
+        status: nextStatus,
+        tokenValid: liveCheck.tokenValid,
+        tokenVerifiedAt: liveCheck.checkedAt,
+        tokenErrorCode: liveCheck.tokenValid ? '' : liveCheck.errorCode || '',
+        tokenErrorSubcode: liveCheck.tokenValid ? '' : liveCheck.errorSubcode || '',
+        ...(liveCheck.tokenExpiresAt ? { tokenExpiresAt: liveCheck.tokenExpiresAt } : {}),
+        ...(liveCheck.grantedScopes.length > 0 ? { grantedScopes: liveCheck.grantedScopes } : {}),
+        webhookSubscription: {
+          subscribed: liveCheck.appSubscribedToPage && liveCheck.subscribedFields.length > 0,
+          fields: liveCheck.subscribedFields,
+          messagesSubscribed: liveCheck.messagesSubscribed,
+          feedSubscribed: liveCheck.feedSubscribed,
+          checkedAt: liveCheck.checkedAt,
+          httpStatus: liveCheck.httpStatus,
+          errorCode: liveCheck.errorCode,
+          errorSubcode: liveCheck.errorSubcode,
+          errorMessage: liveCheck.messagesSubscribed ? undefined : liveCheck.errorMessage,
+          fbtraceId: liveCheck.fbtraceId,
+        },
+        lastError: safeError,
+      },
+    });
+
+    await recordDiagnosticEvent(
+      {
+        stage: 'PAGE_TOKEN_VALIDATED',
+        channel: 'messenger',
+        tenantUid: uid,
+        connectionId: target.connectionId,
+        externalId: target.externalId,
+        pageId: target.externalId,
+        httpStatus: liveCheck.httpStatus,
+        success: liveCheck.tokenValid && liveCheck.pageIdMatches,
+        detail: liveCheck.tokenValid
+          ? `Per-Page test token valid for ${target.externalId} (scopes=${liveCheck.grantedScopes.length})`
+          : `Per-Page test token failed: ${liveCheck.errorMessage || 'invalid'}`,
+        errorCode: liveCheck.errorCode,
+        errorSubcode: liveCheck.errorSubcode,
+        fbtraceId: liveCheck.fbtraceId,
+      },
+      true
+    );
+
+    await recordDiagnosticEvent(
+      {
+        stage: 'MESSENGER_SUBSCRIPTION_VALIDATED',
+        channel: 'messenger',
+        tenantUid: uid,
+        connectionId: target.connectionId,
+        externalId: target.externalId,
+        pageId: target.externalId,
+        httpStatus: liveCheck.httpStatus,
+        success: liveCheck.messagesSubscribed,
+        detail: liveCheck.messagesSubscribed
+          ? `Page-level subscribed_apps active: ${liveCheck.subscribedFields.join(', ')}`
+          : `Page-level messages subscription missing (${liveCheck.errorMessage || 'not subscribed'})`,
+        errorCode: liveCheck.errorCode,
+        errorSubcode: liveCheck.errorSubcode,
+        fbtraceId: liveCheck.fbtraceId,
+      },
+      true
+    );
+
+    return {
+      status: 200,
+      data: {
+        success: canReceiveAndReply,
+        connectionId: target.connectionId,
+        pageId: target.externalId,
+        pageName: liveCheck.returnedPageName || target.displayName,
+        checkedAt: liveCheck.checkedAt,
+        checks: {
+          oauthConnected: true,
+          routeValid,
+          routeReason,
+          tokenValid: liveCheck.tokenValid,
+          pageIdMatches: liveCheck.pageIdMatches,
+          debugTokenChecked: liveCheck.debugTokenChecked,
+          grantedScopes: liveCheck.grantedScopes,
+          missingRequiredScopes: liveCheck.missingRequiredScopes,
+          hasPagesShowList: liveCheck.hasPagesShowList,
+          hasPagesManageMetadata: liveCheck.hasPagesManageMetadata,
+          hasPagesMessaging: liveCheck.hasPagesMessaging,
+          hasPagesReadEngagement: liveCheck.hasPagesReadEngagement,
+          hasPagesManageEngagement: liveCheck.hasPagesManageEngagement,
+          appSubscribedToPage: liveCheck.appSubscribedToPage,
+          messengerWebhookActive: liveCheck.messagesSubscribed,
+          postbacksWebhookActive: liveCheck.postbacksSubscribed,
+          feedWebhookActive: liveCheck.feedSubscribed,
+          subscribedFields: liveCheck.subscribedFields,
+          messengerToggleOn,
+          commentsToggleOn,
+          aiAutoReplyEnabled,
+          geminiReady,
+          canReceiveAndReply,
+        },
+        error: safeError || undefined,
+        errorCode: liveCheck.errorCode,
+        errorSubcode: liveCheck.errorSubcode,
+        fbtraceId: liveCheck.fbtraceId,
+        workspace: updated ? toSafeWorkspace(updated.workspace) : toSafeWorkspace(ws),
+      },
+    };
   }
 
   if (action === 'toggle_connection_channels') {

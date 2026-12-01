@@ -171,7 +171,7 @@ async function inspectTokenMetadata(
   appId: string,
   appSecret: string,
   graphVersion: string
-): Promise<{ expiresAt?: string; grantedScopes?: string[] }> {
+): Promise<{ isValid?: boolean; expiresAt?: string; grantedScopes?: string[] }> {
   if (!inputToken || !appId || !appSecret) return {};
   try {
     const url = new URL(`https://graph.facebook.com/${graphVersion}/debug_token`);
@@ -182,6 +182,7 @@ async function inspectTokenMetadata(
     const json: any = await res.json().catch(() => null);
     const data = json?.data;
     if (!res.ok || !data) return {};
+    const isValid = typeof data.is_valid === 'boolean' ? data.is_valid : undefined;
     const expiresAt =
       typeof data.expires_at === 'number'
         ? data.expires_at === 0
@@ -191,7 +192,7 @@ async function inspectTokenMetadata(
     const grantedScopes = Array.isArray(data.scopes)
       ? data.scopes.map((s: unknown) => String(s)).filter(Boolean)
       : undefined;
-    return { expiresAt, grantedScopes };
+    return { isValid, expiresAt, grantedScopes };
   } catch {
     return {};
   }
@@ -630,7 +631,10 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
       ]);
 
       const nowIso = new Date().toISOString();
-      const isTokenErr = subResult.httpStatus === 401 || subResult.errorCode === '190';
+      const isTokenErr =
+        subResult.httpStatus === 401 ||
+        subResult.errorCode === '190' ||
+        tokenMeta.isValid === false;
       const status: ConnectionStatus = isTokenErr
         ? 'token_error'
         : subResult.subscribed && subResult.messagesSubscribed
@@ -646,6 +650,10 @@ export async function processMetaCallback(query: URLSearchParams): Promise<{
         accessToken: page.accessToken,
         status,
         tokenExpiresAt: tokenMeta.expiresAt,
+        tokenValid: isTokenErr ? false : tokenMeta.isValid ?? subResult.subscribed,
+        tokenVerifiedAt: nowIso,
+        tokenErrorCode: isTokenErr ? subResult.errorCode || 'TOKEN_INVALID' : '',
+        tokenErrorSubcode: isTokenErr ? subResult.errorSubcode || '' : '',
         grantedScopes: tokenMeta.grantedScopes,
         messengerEnabled: true,
         commentsEnabled: true,

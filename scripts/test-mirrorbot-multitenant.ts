@@ -13,6 +13,7 @@ import {
   disconnectChannelConnection,
   getDiagnosticEvents,
   getWorkspaceByUid,
+  listAllActiveConnections,
   listConnectionsForUid,
   migrateLegacyConnectionsForUid,
   redactSensitiveTokens,
@@ -25,6 +26,12 @@ import {
   upsertChannelConnection,
 } from '../api/_lib/metaStore.js';
 import { processMetaWebhookPost } from '../api/_handlers/mirrorbot/meta-webhook.js';
+import { processMetaConnect } from '../api/_handlers/mirrorbot/meta-connect.js';
+import { processMetaStatus } from '../api/_handlers/mirrorbot/meta-status.js';
+import {
+  processMetaDiagnosticsGet,
+  processMetaDiagnosticsPost,
+} from '../api/_handlers/mirrorbot/meta-diagnostics.js';
 import {
   processMirrorBotChat,
   type MirrorBotBusinessContext,
@@ -158,6 +165,9 @@ async function runTests() {
 
   const fetchCalls: OutboundFetchCall[] = [];
   let forceNextGraphFailure: { status: number; body: any } | null = null;
+  let customFetchHandler:
+    | ((url: string, init: RequestInit | undefined, authHeader: string) => Response | null)
+    | null = null;
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -181,6 +191,11 @@ async function runTests() {
       authHeader,
       body: parsedBody,
     });
+
+    if (customFetchHandler) {
+      const customRes = customFetchHandler(url, init, authHeader);
+      if (customRes) return customRes;
+    }
 
     if (forceNextGraphFailure) {
       const fail = forceNextGraphFailure;
@@ -1338,6 +1353,635 @@ async function runTests() {
         else process.env.META_OAUTH_REDIRECT_URI = prevRedirectEnv;
       }
       pass('Scenario V: Signed OAuth state round-trip, META_OAUTH_REDIRECT_URI override, and token redaction verified');
+    }
+
+    console.log('\n=== PART 4: MULTI-CUSTOMER PRODUCTION ISOLATION & DIAGNOSTICS (SCENARIOS W–Z) ===');
+
+    // Ephemeral RS256 keypair so verifyFirebaseIdToken executes real cryptographic JWT verification
+    const { publicKey: testPubKeyPem, privateKey: testPrivKeyPem } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const TEST_KID = 'test-mirrorbot-kid-1';
+    const makeBearerJwt = (claims: {
+      uid: string;
+      email: string;
+      emailVerified?: boolean;
+      name?: string;
+    }): string => {
+      const b64url = (obj: Record<string, any>) =>
+        Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = b64url({ alg: 'RS256', typ: 'JWT', kid: TEST_KID });
+      const payload = b64url({
+        aud: 'gen-lang-client-0913481345',
+        iss: 'https://securetoken.google.com/gen-lang-client-0913481345',
+        sub: claims.uid,
+        email: claims.email,
+        email_verified: claims.emailVerified !== false,
+        name: claims.name || claims.email,
+        iat: nowSec - 10,
+        auth_time: nowSec - 10,
+        exp: nowSec + 3600,
+        firebase: { sign_in_provider: 'google.com' },
+      });
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${payload}`);
+      signer.end();
+      const sig = signer.sign(testPrivKeyPem).toString('base64url');
+      return `Bearer ${header}.${payload}.${sig}`;
+    };
+
+    const prevMetaAppId = process.env.META_APP_ID;
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    process.env.META_APP_ID = '9988776655443322';
+    process.env.GEMINI_API_KEY = 'test_gemini_key_present_for_status';
+
+    // Scenario W: 3-Customer / 3-Page Isolation Matrix (Messenger + Comments + Disconnect/Reconnect + Cold Start)
+    const uidCustA = 'uid_customer_matrix_a';
+    const uidCustB = 'uid_customer_matrix_b';
+    const uidCustC = 'uid_customer_matrix_c';
+    const pageIdA = '300000000001';
+    const pageIdB = '300000000002';
+    const pageIdC = '300000000003';
+    const tokenA = 'EAAMATRIX_TOKEN_PAGE_A_SECRET_111111';
+    const tokenB = 'EAAMATRIX_TOKEN_PAGE_B_SECRET_222222';
+    const tokenC = 'EAAMATRIX_TOKEN_PAGE_C_SECRET_333333';
+
+    try {
+      const matrixTenants = [
+        {
+          uid: uidCustA,
+          email: 'khansaheb2572@gmail.com',
+          pageId: pageIdA,
+          pageName: 'Studio Owner Watch Shop',
+          businessName: 'Studio Owner Watch Shop',
+          botName: 'WatchBot A',
+          productLine: 'Rolex Submariner Clone: ৳12,500 | In Stock',
+          token: tokenA,
+        },
+        {
+          uid: uidCustB,
+          email: 'customer.b.fashion@gmail.com',
+          pageId: pageIdB,
+          pageName: 'Dhaka Silk Boutique',
+          businessName: 'Dhaka Silk Boutique',
+          botName: 'SilkBot B',
+          productLine: 'Rajshahi Silk Saree: ৳6,800 | In Stock',
+          token: tokenB,
+        },
+        {
+          uid: uidCustC,
+          email: 'customer.c.bakery@gmail.com',
+          pageId: pageIdC,
+          pageName: 'Chittagong Artisanal Bakery',
+          businessName: 'Chittagong Artisanal Bakery',
+          botName: 'CakeBot C',
+          productLine: 'Belgian Chocolate Cake 2lb: ৳2,400 | Fresh Daily',
+          token: tokenC,
+        },
+      ];
+
+      for (const t of matrixTenants) {
+        await saveWorkspaceByUid(t.uid, (curr) => ({
+          ...curr,
+          businessName: t.businessName,
+          botName: t.botName,
+          autoReplyEnabled: true,
+          knowledgeText: `- ${t.productLine}`,
+          businessIdentity: {
+            ...curr.businessIdentity,
+            businessName: t.businessName,
+            botName: t.botName,
+            ownerName: `${t.businessName} Owner`,
+          },
+        }));
+        await upsertChannelConnection({
+          uid: t.uid,
+          channel: 'facebook_page',
+          externalId: t.pageId,
+          displayName: t.pageName,
+          accessToken: t.token,
+          status: 'connected',
+          tokenValid: true,
+          tokenVerifiedAt: new Date().toISOString(),
+          grantedScopes: [
+            'pages_show_list',
+            'pages_messaging',
+            'pages_manage_metadata',
+            'pages_read_engagement',
+            'pages_manage_engagement',
+          ],
+          messengerEnabled: true,
+          commentsEnabled: true,
+          webhookSubscription: {
+            subscribed: true,
+            fields: ['messages', 'messaging_postbacks', 'feed'],
+            messagesSubscribed: true,
+            feedSubscribed: true,
+            checkedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      // 1. Send Messenger DM to all 3 Pages independently and verify exact per-Page token & tenant context
+      for (const t of matrixTenants) {
+        const beforeFetch = fetchCalls.length;
+        const beforeAi = aiCalls.length;
+        const raw = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: t.pageId,
+              messaging: [
+                {
+                  sender: { id: `PSID_MATRIX_${t.pageId}` },
+                  timestamp: Date.now(),
+                  message: { mid: `mid_matrix_dm_${t.pageId}`, text: `Price for ${t.businessName}?` },
+                },
+              ],
+            },
+          ],
+        });
+        const res = await processMetaWebhookPost(
+          { rawBody: raw, signatureHeader: signWebhookPayload(raw), clientIp: '10.0.0.1' },
+          { runAiChat: stubRunAiChat }
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.data.handled, 1, `Messenger DM must be handled for ${t.pageName}`);
+        const lastAi = aiCalls[aiCalls.length - 1];
+        assert.equal(aiCalls.length, beforeAi + 1);
+        assert.equal(lastAi.business.businessName, t.businessName, 'Tenant businessName must strictly match');
+        assert.ok(lastAi.business.knowledgeText.includes(t.productLine), 'Tenant knowledge must match');
+        for (const other of matrixTenants.filter((o) => o.uid !== t.uid)) {
+          assert.ok(
+            !lastAi.business.knowledgeText.includes(other.productLine),
+            `Zero cross-tenant product leak from ${other.businessName} into ${t.businessName}`
+          );
+        }
+        const sentCall = fetchCalls.slice(beforeFetch).find((c) => c.url.includes('/me/messages'));
+        assert.ok(sentCall, `Must send Messenger reply for ${t.pageName}`);
+        assert.equal(
+          sentCall.authHeader,
+          `Bearer ${t.token}`,
+          `Messenger send for ${t.pageName} must use ONLY its own Page access token`
+        );
+      }
+
+      // 2. Send Facebook Comment to all 3 Pages independently
+      for (const t of matrixTenants) {
+        const beforeFetch = fetchCalls.length;
+        const raw = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: t.pageId,
+              changes: [
+                {
+                  field: 'feed',
+                  value: {
+                    item: 'comment',
+                    verb: 'add',
+                    comment_id: `CMT_MATRIX_${t.pageId}`,
+                    from: { id: `USER_CMT_${t.pageId}`, name: 'Buyer' },
+                    message: 'Price please?',
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        const res = await processMetaWebhookPost(
+          { rawBody: raw, signatureHeader: signWebhookPayload(raw), clientIp: '10.0.0.1' },
+          { runAiChat: stubRunAiChat }
+        );
+        assert.equal(res.data.handled, 1, `Comment must be handled for ${t.pageName}`);
+        const sentCommentCall = fetchCalls
+          .slice(beforeFetch)
+          .find((c) => c.url.includes(`/CMT_MATRIX_${t.pageId}/comments`));
+        assert.ok(sentCommentCall, `Must post comment reply for ${t.pageName}`);
+        assert.equal(
+          sentCommentCall.authHeader,
+          `Bearer ${t.token}`,
+          `Comment reply for ${t.pageName} must use ONLY its own Page token`
+        );
+      }
+
+      // 3. Disconnect Page B -> Page A & Page C must remain unaffected; Page B must not reply
+      const discB = await disconnectChannelConnection({
+        uid: uidCustB,
+        channel: 'facebook_page',
+        connectionId: `fb_${pageIdB}`,
+      });
+      assert.equal(discB.disconnected, true, 'Page B disconnect must succeed');
+      const bAfterDisconnectRaw = JSON.stringify({
+        object: 'page',
+        entry: [
+          {
+            id: pageIdB,
+            messaging: [
+              {
+                sender: { id: 'PSID_AFTER_DISCONNECT_B' },
+                timestamp: Date.now(),
+                message: { mid: 'mid_after_disc_b', text: 'Are you open?' },
+              },
+            ],
+          },
+        ],
+      });
+      const bDiscRes = await processMetaWebhookPost(
+        { rawBody: bAfterDisconnectRaw, signatureHeader: signWebhookPayload(bAfterDisconnectRaw), clientIp: '10.0.0.2' },
+        { runAiChat: stubRunAiChat }
+      );
+      assert.equal(bDiscRes.data.handled, 0, 'Disconnected Page B must not reply');
+
+      // Reconnect Page B & simulate serverless cold start + dashboard status refresh
+      await upsertChannelConnection({
+        uid: uidCustB,
+        channel: 'facebook_page',
+        externalId: pageIdB,
+        displayName: 'Dhaka Silk Boutique',
+        accessToken: tokenB,
+        status: 'connected',
+        tokenValid: true,
+        tokenVerifiedAt: new Date().toISOString(),
+        messengerEnabled: true,
+        commentsEnabled: true,
+        webhookSubscription: {
+          subscribed: true,
+          fields: ['messages', 'messaging_postbacks', 'feed'],
+          messagesSubscribed: true,
+          feedSubscribed: true,
+          checkedAt: new Date().toISOString(),
+        },
+      });
+      resetMetaStoreMemoryCaches();
+
+      // Configure mock fetch for Google public certs + Graph API inspection endpoints
+      const pageMetaByToken: Record<
+        string,
+        { id: string; name: string; scopes: string[]; subscribedFields: string[]; valid?: boolean }
+      > = {
+        [tokenA]: {
+          id: pageIdA,
+          name: 'Studio Owner Watch Shop',
+          scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement', 'pages_manage_engagement'],
+          subscribedFields: ['messages', 'messaging_postbacks', 'feed'],
+          valid: true,
+        },
+        [tokenB]: {
+          id: pageIdB,
+          name: 'Dhaka Silk Boutique',
+          scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
+          subscribedFields: ['messages', 'messaging_postbacks', 'feed'],
+          valid: true,
+        },
+        [tokenC]: {
+          id: pageIdC,
+          name: 'Chittagong Artisanal Bakery',
+          scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement'],
+          subscribedFields: ['messages', 'messaging_postbacks', 'feed'],
+          valid: true,
+        },
+      };
+
+      customFetchHandler = (url, init, authHeader) => {
+        if (url.includes('securetoken@system.gserviceaccount.com')) {
+          return new Response(JSON.stringify({ [TEST_KID]: testPubKeyPem }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
+          });
+        }
+        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (url.includes('/me?fields=id,name,category')) {
+          const meta = pageMetaByToken[bearerToken];
+          if (!meta || meta.valid === false) {
+            return new Response(JSON.stringify({ error: { message: 'Invalid OAuth access token.', code: 190 } }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ id: meta.id, name: meta.name, category: 'Retail' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/debug_token')) {
+          const parsedUrl = new URL(url);
+          const inputToken = parsedUrl.searchParams.get('input_token') || '';
+          const meta = pageMetaByToken[inputToken];
+          if (!meta) {
+            return new Response(JSON.stringify({ data: { is_valid: false, error: { code: 190, message: 'Expired' } } }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              data: {
+                is_valid: meta.valid !== false,
+                type: 'PAGE',
+                expires_at: 0,
+                scopes: meta.scopes,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/subscribed_apps') && (!init?.method || init.method === 'GET')) {
+          const meta = pageMetaByToken[bearerToken];
+          if (!meta || meta.subscribedFields.length === 0) {
+            return new Response(JSON.stringify({ data: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: process.env.META_APP_ID,
+                  name: 'MirrorBot Production',
+                  subscribed_fields: meta.subscribedFields,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return null;
+      };
+
+      // Verify dashboard status refresh (processMetaStatus) for all 3 users after cold start
+      for (const t of matrixTenants) {
+        const statusRes = await processMetaStatus(makeBearerJwt({ uid: t.uid, email: t.email }));
+        assert.equal(statusRes.status, 200);
+        assert.equal(statusRes.data.geminiReady, true);
+        assert.equal(statusRes.data.workspace.facebookPages.length, 1);
+        assert.equal(statusRes.data.workspace.facebookPages[0].pageId, t.pageId);
+        assert.equal(statusRes.data.workspace.facebookPages[0].status, 'connected');
+        assert.equal(statusRes.data.workspace.facebookPages[0].lastReplyStatus, 'sent');
+        assert.ok(statusRes.data.workspace.facebookPages[0].lastReplySuccessAt);
+      }
+
+      // Send one more Messenger DM to Page A and Page C after cold start & Page B reconnect
+      for (const t of [matrixTenants[0], matrixTenants[1], matrixTenants[2]]) {
+        const raw = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: t.pageId,
+              messaging: [
+                {
+                  sender: { id: `PSID_COLD_${t.pageId}` },
+                  timestamp: Date.now(),
+                  message: { mid: `mid_cold_${t.pageId}`, text: 'Still active after restart?' },
+                },
+              ],
+            },
+          ],
+        });
+        const res = await processMetaWebhookPost(
+          { rawBody: raw, signatureHeader: signWebhookPayload(raw), clientIp: '10.0.0.3' },
+          { runAiChat: stubRunAiChat }
+        );
+        assert.equal(res.data.handled, 1, `Page ${t.pageName} must survive cold start & Page B reconnect`);
+      }
+
+      pass('Scenario W: 3-Customer / 3-Page Messenger + Comment isolation, disconnect/reconnect, cold start & status refresh verified');
+
+      // Scenario X: Strict Diagnostics resubscribe_page 400/404 Fix & Multi-Tenant Admin Diagnostics Inspection
+      {
+        const adminJwt = makeBearerJwt({
+          uid: uidCustA,
+          email: 'khansaheb2572@gmail.com',
+          emailVerified: true,
+        });
+        const nonAdminJwt = makeBearerJwt({
+          uid: uidCustB,
+          email: 'customer.b.fashion@gmail.com',
+          emailVerified: true,
+        });
+
+        // Non-admin must be rejected with 403
+        const forbiddenDiag = await processMetaDiagnosticsGet(nonAdminJwt);
+        assert.equal(forbiddenDiag.status, 403, 'Non-admin must receive 403 on diagnostics');
+
+        // Missing connectionId/pageId on resubscribe_page MUST return 400 with ZERO Graph API calls
+        const callsBeforeMissing = fetchCalls.length;
+        const missingRes = await processMetaDiagnosticsPost({ action: 'resubscribe_page' }, adminJwt);
+        assert.equal(missingRes.status, 400, 'resubscribe_page without connectionId/pageId must return 400');
+        const graphCallsOnMissing = fetchCalls
+          .slice(callsBeforeMissing)
+          .filter((c) => c.url.includes('graph.facebook.com'));
+        assert.equal(graphCallsOnMissing.length, 0, 'Missing ID must make ZERO Graph API calls');
+
+        // Non-existent or another customer's pageId MUST return 404 and NEVER fall back to Page A!
+        const callsBeforeWrong = fetchCalls.length;
+        const wrongPageRes = await processMetaDiagnosticsPost(
+          { action: 'resubscribe_page', pageId: pageIdB },
+          adminJwt
+        );
+        assert.equal(wrongPageRes.status, 404, 'resubscribe_page for another customer Page must return 404');
+        const graphCallsOnWrong = fetchCalls
+          .slice(callsBeforeWrong)
+          .filter((c) => c.url.includes('graph.facebook.com'));
+        assert.equal(
+          graphCallsOnWrong.length,
+          0,
+          'resubscribe_page 404 must NEVER fall back to first connected Page or legacy token'
+        );
+
+        // Admin GET diagnostics MUST inspect ALL active customer Pages across ALL workspaces (A, B, and C)
+        const diagGet = await processMetaDiagnosticsGet(adminJwt);
+        assert.equal(diagGet.status, 200);
+        const inspectedPages: any[] = diagGet.data.connectedPages || [];
+        const inspectedPageIds = new Set(inspectedPages.map((p) => p.pageId));
+        assert.ok(inspectedPageIds.has(pageIdA), 'Diagnostics must inspect Customer A Page');
+        assert.ok(inspectedPageIds.has(pageIdB), 'Diagnostics must inspect Customer B Page');
+        assert.ok(inspectedPageIds.has(pageIdC), 'Diagnostics must inspect Customer C Page');
+        for (const pid of [pageIdA, pageIdB, pageIdC]) {
+          const row = inspectedPages.find((p) => p.pageId === pid);
+          assert.equal(row.status, 'PASS', `Healthy Page ${pid} must report PASS in multi-tenant diagnostics`);
+          assert.equal(row.routeValid, true, `Page ${pid} must report routeValid: true`);
+          assert.equal(row.tokenValid, true, `Page ${pid} must report tokenValid: true`);
+          assert.equal(row.messagesSubscribed, true, `Page ${pid} must report messagesSubscribed: true`);
+          assert.equal(row.lastReplyStatus, 'sent', `Page ${pid} must report lastReplyStatus: sent`);
+        }
+        // Verify zero raw tokens leak in diagnostics JSON
+        const diagSerialized = JSON.stringify(diagGet.data);
+        assert.ok(!diagSerialized.includes(tokenA), 'Diagnostics must never expose Page A token');
+        assert.ok(!diagSerialized.includes(tokenB), 'Diagnostics must never expose Page B token');
+        assert.ok(!diagSerialized.includes(tokenC), 'Diagnostics must never expose Page C token');
+
+        const allActive = await listAllActiveConnections();
+        assert.ok(allActive.length >= 3, 'listAllActiveConnections must return multi-tenant connections');
+
+        pass('Scenario X: Strict resubscribe_page 400/404 scoping (zero fallback) & all-customer admin diagnostics verified');
+      }
+
+      // Scenario Y: Per-Page test_page_connection (Pass + Failure Isolation) + Route Conflict Guard
+      {
+        const jwtA = makeBearerJwt({ uid: uidCustA, email: 'khansaheb2572@gmail.com' });
+        const jwtB = makeBearerJwt({ uid: uidCustB, email: 'customer.b.fashion@gmail.com' });
+
+        // Test healthy Page A
+        const testARes = await processMetaConnect(
+          { action: 'test_page_connection', connectionId: `fb_${pageIdA}` },
+          jwtA
+        );
+        assert.equal(testARes.status, 200);
+        assert.equal(testARes.data.checks.canReceiveAndReply, true, 'Healthy Page A test must pass');
+        assert.equal(testARes.data.checks.tokenValid, true);
+        assert.equal(testARes.data.checks.pageIdMatches, true);
+        assert.equal(testARes.data.checks.messengerWebhookActive, true);
+
+        // Cross-tenant test_page_connection attempt (Customer B trying to test Page A) MUST fail with 404
+        const crossTenantTest = await processMetaConnect(
+          { action: 'test_page_connection', connectionId: `fb_${pageIdA}` },
+          jwtB
+        );
+        assert.equal(crossTenantTest.status, 404, 'Customer B must not test Customer A Page');
+
+        // Break Page B's subscribed_apps (empty) and missing pages_messaging scope -> test_page_connection must fail accurately WITHOUT breaking Page A!
+        pageMetaByToken[tokenB] = {
+          id: pageIdB,
+          name: 'Dhaka Silk Boutique',
+          scopes: ['pages_show_list'],
+          subscribedFields: [],
+          valid: true,
+        };
+        const testBRes = await processMetaConnect(
+          { action: 'test_page_connection', connectionId: `fb_${pageIdB}` },
+          jwtB
+        );
+        assert.equal(testBRes.status, 200);
+        assert.equal(
+          testBRes.data.checks.canReceiveAndReply,
+          false,
+          'Page B with missing webhook & pages_messaging must report canReceiveAndReply: false'
+        );
+        assert.equal(testBRes.data.checks.messengerWebhookActive, false);
+        assert.equal(testBRes.data.checks.hasPagesMessaging, false);
+
+        // Verify Page A is still 100% healthy
+        const testAStillOk = await processMetaConnect(
+          { action: 'test_page_connection', connectionId: `fb_${pageIdA}` },
+          jwtA
+        );
+        assert.equal(testAStillOk.data.checks.canReceiveAndReply, true, 'Page A must remain unaffected when Page B fails');
+
+        // Route conflict guard: corrupt legacy route doc page_<pageIdC> to point to a different UID
+        await mockDb.setDoc('mirrorbot_channel_routes', `page_${pageIdC}`, {
+          uid: 'uid_conflicting_intruder',
+          connectionId: `fb_${pageIdC}`,
+          channel: 'facebook_page',
+          externalId: pageIdC,
+        });
+        resetMetaStoreMemoryCaches();
+        const conflictRoute = await resolveConnectionByPageId(pageIdC);
+        assert.equal(conflictRoute.ok, false, 'Conflicting canonical vs legacy route must be rejected');
+        assert.equal(conflictRoute.reason, 'route_conflict', 'Must specifically report route_conflict');
+
+        pass('Scenario Y: Per-Page test_page_connection pass/failure isolation & route_conflict guard verified');
+      }
+
+      // Scenario Z: 12-Stage Diagnostic Trace Completeness & Zero Token / Zero Private Message Privacy Check
+      {
+        const secretCustomerText = 'CONFIDENTIAL_PHONE_01999888777_PRIVATE_ORDER_NOTE';
+        const rawSuccess = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: pageIdA,
+              messaging: [
+                {
+                  sender: { id: 'PSID_TRACE_OK_1' },
+                  timestamp: Date.now(),
+                  message: { mid: 'mid_trace_ok_1', text: secretCustomerText },
+                },
+              ],
+            },
+          ],
+        });
+        const okRes = await processMetaWebhookPost(
+          { rawBody: rawSuccess, signatureHeader: signWebhookPayload(rawSuccess), clientIp: '10.0.0.9' },
+          { runAiChat: stubRunAiChat }
+        );
+        assert.equal(okRes.data.handled, 1);
+
+        // Trigger a REPLY_SEND_FAILED stage with Meta error 190
+        forceNextGraphFailure = {
+          status: 401,
+          body: { error: { message: `Error validating access token ${tokenA}`, code: 190, error_subcode: 463 } },
+        };
+        const rawFail = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: pageIdA,
+              messaging: [
+                {
+                  sender: { id: 'PSID_TRACE_FAIL_1' },
+                  timestamp: Date.now(),
+                  message: { mid: 'mid_trace_fail_1', text: secretCustomerText },
+                },
+              ],
+            },
+          ],
+        });
+        await processMetaWebhookPost(
+          { rawBody: rawFail, signatureHeader: signWebhookPayload(rawFail), clientIp: '10.0.0.9' },
+          { runAiChat: stubRunAiChat }
+        );
+
+        const events = await getDiagnosticEvents(120);
+        const stagesSeen = new Set(events.map((e) => e.stage));
+        const required12Stages = [
+          'WEBHOOK_RECEIVED',
+          'WEBHOOK_SIGNATURE_VALIDATED',
+          'TENANT_RESOLVED',
+          'CONNECTION_VALIDATED',
+          'PAGE_TOKEN_VALIDATED',
+          'MESSENGER_SUBSCRIPTION_VALIDATED',
+          'MESSAGE_EXTRACTED',
+          'AI_REQUEST_STARTED',
+          'AI_RESPONSE_RECEIVED',
+          'REPLY_SEND_STARTED',
+          'REPLY_SEND_SUCCESS',
+          'REPLY_SEND_FAILED',
+        ];
+        for (const stage of required12Stages) {
+          assert.ok(stagesSeen.has(stage as any), `Diagnostic stage ${stage} must be recorded`);
+        }
+
+        // Verify ZERO raw Page tokens and ZERO private customer message strings exist in diagnostic events!
+        const eventsJson = JSON.stringify(events);
+        assert.ok(!eventsJson.includes(tokenA), 'Diagnostic events must NEVER contain Page A token');
+        assert.ok(!eventsJson.includes(tokenB), 'Diagnostic events must NEVER contain Page B token');
+        assert.ok(!eventsJson.includes(tokenC), 'Diagnostic events must NEVER contain Page C token');
+        assert.ok(
+          !eventsJson.includes(secretCustomerText),
+          'Diagnostic events must NEVER contain private customer message text'
+        );
+
+        // Verify Page A connection was marked token_error + lastReplyStatus: failed without disconnecting
+        const connA = (await listConnectionsForUid(uidCustA)).find((c) => c.externalId === pageIdA);
+        assert.ok(connA);
+        assert.equal(connA.status, 'token_error', 'HTTP 401 / code 190 must mark connection as token_error');
+        assert.equal(connA.tokenValid, false, 'HTTP 401 / code 190 must mark tokenValid: false');
+        assert.equal(connA.lastReplyStatus, 'failed', 'Failed send must persist lastReplyStatus: failed');
+        assert.ok(connA.lastReplyFailureAt, 'Failed send must persist lastReplyFailureAt');
+
+        pass('Scenario Z: All 12 production webhook diagnostic stages, token_error state, and zero-leak privacy verified');
+      }
+    } finally {
+      customFetchHandler = null;
+      if (prevMetaAppId === undefined) delete process.env.META_APP_ID;
+      else process.env.META_APP_ID = prevMetaAppId;
+      if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGeminiKey;
     }
 
     console.log(`\nALL ${passed} SCENARIOS PASSED!\n`);

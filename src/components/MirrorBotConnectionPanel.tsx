@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Check,
   ChevronDown,
@@ -26,6 +27,43 @@ export type ConnectionStatusType =
   | 'error'
   | 'disconnected';
 
+export interface PageConnectionTestResult {
+  success: boolean;
+  connectionId: string;
+  pageId: string;
+  pageName: string;
+  checkedAt: string;
+  checks: {
+    oauthConnected: boolean;
+    routeValid: boolean;
+    routeReason: string;
+    tokenValid: boolean;
+    pageIdMatches: boolean;
+    debugTokenChecked: boolean;
+    grantedScopes: string[];
+    missingRequiredScopes: string[];
+    hasPagesShowList: boolean;
+    hasPagesManageMetadata: boolean;
+    hasPagesMessaging: boolean;
+    hasPagesReadEngagement: boolean;
+    hasPagesManageEngagement: boolean;
+    appSubscribedToPage: boolean;
+    messengerWebhookActive: boolean;
+    postbacksWebhookActive: boolean;
+    feedWebhookActive: boolean;
+    subscribedFields: string[];
+    messengerToggleOn: boolean;
+    commentsToggleOn: boolean;
+    aiAutoReplyEnabled: boolean;
+    geminiReady: boolean;
+    canReceiveAndReply: boolean;
+  };
+  error?: string;
+  errorCode?: string;
+  errorSubcode?: string;
+  fbtraceId?: string;
+}
+
 export interface SafeFacebookPageConnection {
   connectionId: string;
   pageId: string;
@@ -43,6 +81,15 @@ export interface SafeFacebookPageConnection {
   connectedAt: string;
   updatedAt?: string;
   tokenExpiresAt?: string;
+  tokenValid?: boolean;
+  tokenVerifiedAt?: string;
+  tokenErrorCode?: string;
+  tokenErrorSubcode?: string;
+  grantedScopes?: string[];
+  lastReplyStatus?: 'sent' | 'failed' | 'none';
+  lastReplySuccessAt?: string;
+  lastReplyFailureAt?: string;
+  lastReplyError?: string;
   lastError?: string;
   feedErrorMessage?: string;
 }
@@ -93,16 +140,21 @@ interface MirrorBotConnectionPanelProps {
   waLabel: string;
   facebookPages: SafeFacebookPageConnection[];
   whatsappAccounts: SafeWhatsAppConnection[];
+  autoReplyEnabled?: boolean;
+  geminiReady?: boolean | null;
   loadingStatus: boolean;
   connectingChannel: MetaChannel | null;
   resubscribingConnectionId: string | null;
   disconnectingConnectionId: string | null;
+  testingConnectionId?: string | null;
+  pageTestResults?: Record<string, PageConnectionTestResult>;
   togglingChannelKey?: string | null;
   pendingSelection: PendingSelection | null;
   onCancelSelection: () => void;
   onConnectChannel: (channel: MetaChannel) => void;
   onDisconnect: (channel: MetaChannel, connectionId?: string, externalId?: string) => void;
   onResubscribeConnection: (connectionId: string) => void;
+  onTestPageConnection?: (connectionId: string) => void;
   onTogglePageChannel?: (
     connectionId: string,
     field: 'messengerEnabled' | 'commentsEnabled',
@@ -138,16 +190,21 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
   waLabel,
   facebookPages,
   whatsappAccounts,
+  autoReplyEnabled = true,
+  geminiReady = null,
   loadingStatus,
   connectingChannel,
   resubscribingConnectionId,
   disconnectingConnectionId,
+  testingConnectionId = null,
+  pageTestResults = {},
   togglingChannelKey = null,
   pendingSelection,
   onCancelSelection,
   onConnectChannel,
   onDisconnect,
   onResubscribeConnection,
+  onTestPageConnection,
   onTogglePageChannel,
   onSelectPage,
   onSelectPages,
@@ -168,8 +225,20 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
   syncingEnvWa,
   onConnectWhatsAppEnv,
 }) => {
-  const { t } = useLanguage();
+  const { isBn, t } = useLanguage();
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
+
+  const formatShortTime = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString(isBn ? 'bn-BD' : 'en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  };
 
   useEffect(() => {
     if (!pendingSelection || pendingSelection.channel === 'whatsapp') {
@@ -505,35 +574,81 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
             {activePages.length > 0 ? (
               <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-[#0B0D0C]">
                 {activePages.map((page) => {
-                  const isTokenError = page.status === 'token_error' || page.status === 'error';
+                  const testResult = pageTestResults[page.connectionId];
+                  const isTokenError =
+                    page.status === 'token_error' ||
+                    page.status === 'error' ||
+                    page.tokenValid === false ||
+                    (testResult ? !testResult.checks.tokenValid : false);
                   const isWebhookError =
-                    page.status === 'webhook_error' || page.status === 'subscription_failed';
+                    page.status === 'webhook_error' ||
+                    page.status === 'subscription_failed' ||
+                    !page.webhookSubscribed ||
+                    !page.messagesSubscribed;
                   const isPending = page.status === 'pending';
-                  const isHealthy =
-                    page.status === 'connected' && page.webhookSubscribed && page.messagesSubscribed;
+                  const aiReady = autoReplyEnabled && geminiReady !== false;
+                  const messengerReady =
+                    !isTokenError &&
+                    !isWebhookError &&
+                    page.status === 'connected' &&
+                    page.messengerEnabled &&
+                    aiReady &&
+                    (testResult ? testResult.checks.canReceiveAndReply : true);
+
                   const needsWebhookRetry =
                     !isTokenError &&
                     (!page.webhookSubscribed || !page.messagesSubscribed || !page.feedSubscribed);
                   const isResub = resubscribingConnectionId === page.connectionId;
+                  const isTesting = testingConnectionId === page.connectionId;
                   const isDisconnecting = disconnectingConnectionId === page.connectionId;
                   const togglingMsg = togglingChannelKey === `${page.connectionId}:messengerEnabled`;
                   const togglingComments = togglingChannelKey === `${page.connectionId}:commentsEnabled`;
 
-                  const statusLabel = isHealthy
-                    ? t('Connected', 'কানেক্টেড')
+                  // NEVER show a green "Connected" badge unless OAuth, token, Messenger webhook,
+                  // Messenger toggle, and AI processing are all genuinely active!
+                  const statusLabel = messengerReady
+                    ? t('Ready for Replies', 'রিপ্লাই চালু')
                     : isTokenError
                       ? t('Token Error', 'টোকেন ত্রুটি')
                       : isWebhookError
                         ? t('Webhook Error', 'ওয়েবহুক ত্রুটি')
-                        : isPending
-                          ? t('Pending', 'অপেক্ষমান')
-                          : t('Needs Attention', 'চেক করুন');
+                        : !page.messengerEnabled || !autoReplyEnabled
+                          ? t('Auto-Reply Paused', 'অটো-রিপ্লাই বন্ধ')
+                          : geminiReady === false
+                            ? t('AI Key Missing', 'AI কী নেই')
+                            : isPending
+                              ? t('Pending', 'অপেক্ষমান')
+                              : t('Action Required', 'চেক করুন');
 
-                  const statusColorClass = isHealthy
+                  const statusColorClass = messengerReady
                     ? 'text-[#B7F34A]'
-                    : isTokenError
+                    : isTokenError || geminiReady === false
                       ? 'text-red-400'
                       : 'text-amber-300';
+
+                  const tokenStateText = isTokenError
+                    ? t('Invalid / Expired', 'টোকেন ত্রুটি')
+                    : page.tokenValid === true
+                      ? t('Verified', 'ভেরিফাইড')
+                      : t('Unverified (Run Test)', 'আনভেরিফাইড');
+                  const tokenStateClass = isTokenError
+                    ? 'text-red-400'
+                    : page.tokenValid === true
+                      ? 'text-[#B7F34A]'
+                      : 'text-amber-300';
+
+                  const lastReplyText =
+                    page.lastReplyStatus === 'sent' && page.lastReplySuccessAt
+                      ? `${t('Sent', 'সফল')} · ${formatShortTime(page.lastReplySuccessAt)}`
+                      : page.lastReplyStatus === 'failed' && page.lastReplyFailureAt
+                        ? `${t('Failed', 'ব্যর্থ')} · ${formatShortTime(page.lastReplyFailureAt)}`
+                        : t('No replies yet', 'এখনো রিপ্লাই হয়নি');
+                  const lastReplyClass =
+                    page.lastReplyStatus === 'sent'
+                      ? 'text-[#B7F34A]'
+                      : page.lastReplyStatus === 'failed'
+                        ? 'text-red-400'
+                        : 'text-[#8F9991]';
 
                   return (
                     <div
@@ -549,38 +664,48 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
                             <span className="text-[11px] font-mono text-[#7E8880]">
                               ID: {page.pageId}
                             </span>
+                            <span className={`text-xs font-semibold ${statusColorClass}`}>
+                              · {statusLabel}
+                            </span>
                           </div>
 
-                          <p className="text-xs flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#9AA49C]">
-                            <span className={`${statusColorClass} font-medium`}>{statusLabel}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {t('Webhook', 'ওয়েবহুক')}:{' '}
-                              {page.messagesSubscribed && page.feedSubscribed
-                                ? t('Messenger + Comments', 'মেসেঞ্জার + কমেন্ট')
-                                : page.messagesSubscribed
-                                  ? t('Messenger Only', 'শুধু মেসেঞ্জার')
-                                  : page.feedSubscribed
-                                    ? t('Comments Only', 'শুধু কমেন্ট')
-                                    : t('Not Subscribed', 'সাবস্ক্রাইব হয়নি')}
-                            </span>
-                          </p>
-
-                          {(page.lastError || page.feedErrorMessage) && (
+                          {(page.lastError || page.feedErrorMessage || page.lastReplyError) && (
                             <p className="text-[11px] text-amber-300/95 flex items-start gap-1.5 leading-relaxed">
                               <AlertTriangle size={12} className="shrink-0 mt-0.5" />
-                              <span>{page.lastError || page.feedErrorMessage}</span>
+                              <span>
+                                {page.lastError || page.lastReplyError || page.feedErrorMessage}
+                              </span>
                             </p>
                           )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {onTestPageConnection && (
+                            <button
+                              type="button"
+                              onClick={() => onTestPageConnection(page.connectionId)}
+                              disabled={isTesting || isDisconnecting || isResub}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#121614] px-3 py-1.5 text-xs font-medium text-[#E4EAE5] hover:border-[#B7F34A]/50 hover:text-[#B7F34A] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                            >
+                              {isTesting ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <Activity size={12} />
+                              )}
+                              <span>
+                                {isTesting
+                                  ? t('Testing...', 'টেস্ট হচ্ছে...')
+                                  : t('Test Connection', 'টেস্ট কানেকশন')}
+                              </span>
+                            </button>
+                          )}
+
                           {isTokenError && (
                             <button
                               type="button"
                               onClick={() => onConnectChannel('facebook')}
                               disabled={fbBusy || isDisconnecting}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/15 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/15 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                             >
                               <RefreshCw size={12} />
                               <span>{t('Reconnect', 'রিকানেক্ট')}</span>
@@ -592,7 +717,7 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
                               type="button"
                               onClick={() => onResubscribeConnection(page.connectionId)}
                               disabled={isResub || isDisconnecting}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-400/15 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-400/15 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                             >
                               {isResub ? (
                                 <Loader2 size={12} className="animate-spin" />
@@ -608,8 +733,8 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
                             onClick={() =>
                               onDisconnect('facebook', page.connectionId, page.pageId)
                             }
-                            disabled={isDisconnecting || isResub}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#121614] px-3 py-1.5 text-xs font-medium text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                            disabled={isDisconnecting || isResub || isTesting}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#121614] px-3 py-1.5 text-xs font-medium text-[#A1AAA2] hover:border-red-500/40 hover:text-red-300 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                           >
                             {isDisconnecting ? (
                               <Loader2 size={12} className="animate-spin" />
@@ -621,9 +746,146 @@ export const MirrorBotConnectionPanel: React.FC<MirrorBotConnectionPanelProps> =
                         </div>
                       </div>
 
+                      {/* Honest 7-point per-Page status breakdown */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-1.5 rounded-lg border border-white/[0.06] bg-[#121614]/70 px-3 py-2.5 text-[11px]">
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('OAuth Connection', 'OAuth কানেকশন')}</span>
+                          <span className="text-[#B7F34A] font-medium">
+                            {t('Linked', 'যুক্ত আছে')}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('Token Validation', 'টোকেন ভেরিফিকেশন')}</span>
+                          <span className={`${tokenStateClass} font-medium`}>{tokenStateText}</span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('Messenger Webhook', 'মেসেঞ্জার ওয়েবহুক')}</span>
+                          <span
+                            className={
+                              page.messagesSubscribed
+                                ? 'text-[#B7F34A] font-medium'
+                                : 'text-red-400 font-medium'
+                            }
+                          >
+                            {page.messagesSubscribed
+                              ? t('Subscribed', 'সাবস্ক্রাইবড')
+                              : t('Not Subscribed', 'সাবস্ক্রাইব নেই')}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('Messenger Toggle', 'মেসেঞ্জার টগল')}</span>
+                          <span
+                            className={
+                              page.messengerEnabled
+                                ? 'text-[#B7F34A] font-medium'
+                                : 'text-amber-300 font-medium'
+                            }
+                          >
+                            {page.messengerEnabled ? t('Active', 'চালু') : t('Paused', 'বন্ধ')}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('Comment Webhook', 'কমেন্ট ওয়েবহুক')}</span>
+                          <span
+                            className={
+                              page.feedSubscribed
+                                ? 'text-[#93C5FD] font-medium'
+                                : 'text-amber-300 font-medium'
+                            }
+                          >
+                            {page.feedSubscribed
+                              ? t('Subscribed', 'সাবস্ক্রাইবড')
+                              : t('Not Subscribed', 'সাবস্ক্রাইব নেই')}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[#7E8880] block">{t('AI Processing', 'AI প্রসেসিং')}</span>
+                          <span
+                            className={
+                              !autoReplyEnabled
+                                ? 'text-amber-300 font-medium'
+                                : geminiReady === false
+                                  ? 'text-red-400 font-medium'
+                                  : 'text-[#B7F34A] font-medium'
+                            }
+                          >
+                            {!autoReplyEnabled
+                              ? t('Paused', 'বন্ধ')
+                              : geminiReady === false
+                                ? t('Key Missing', 'কী নেই')
+                                : t('Ready', 'প্রস্তুত')}
+                          </span>
+                        </div>
+                        <div className="min-w-0 col-span-2">
+                          <span className="text-[#7E8880] block">{t('Last Reply Result', 'সর্বশেষ রিপ্লাই')}</span>
+                          <span className={`${lastReplyClass} font-medium truncate block`}>
+                            {lastReplyText}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Live Per-Page Test Connection Results (when user clicks Test Connection) */}
+                      {testResult && (
+                        <div
+                          className={`rounded-lg border px-3 py-2.5 text-[11px] space-y-1.5 ${
+                            testResult.checks.canReceiveAndReply
+                              ? 'border-[#B7F34A]/30 bg-[#B7F34A]/[0.06] text-[#D9F99D]'
+                              : 'border-amber-400/30 bg-amber-400/[0.06] text-amber-100'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold">
+                              {testResult.checks.canReceiveAndReply
+                                ? t(
+                                    'Live check passed: Page token, routing & Messenger webhook verified.',
+                                    'লাইভ টেস্ট সফল: পেজ টোকেন, রাউটিং ও মেসেঞ্জার ওয়েবহুক ভেরিফাইড।'
+                                  )
+                                : t(
+                                    'Live check detected an issue preventing replies on this Page:',
+                                    'লাইভ টেস্টে এই পেজে রিপ্লাই বন্ধ থাকার সমস্যা পাওয়া গেছে:'
+                                  )}
+                            </span>
+                            <span className="text-[10px] opacity-75 font-mono">
+                              {formatShortTime(testResult.checkedAt)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] opacity-90">
+                            <span>route:{testResult.checks.routeValid ? 'OK' : testResult.checks.routeReason}</span>
+                            <span>token:{testResult.checks.tokenValid ? 'OK' : 'FAIL'}</span>
+                            <span>pageIdMatch:{testResult.checks.pageIdMatches ? 'OK' : 'MISMATCH'}</span>
+                            <span>
+                              pages_messaging:
+                              {testResult.checks.debugTokenChecked
+                                ? testResult.checks.hasPagesMessaging
+                                  ? 'OK'
+                                  : 'MISSING'
+                                : 'N/A'}
+                            </span>
+                            <span>
+                              subscribed_apps:
+                              {testResult.checks.subscribedFields.length > 0
+                                ? testResult.checks.subscribedFields.join(',')
+                                : 'NONE'}
+                            </span>
+                          </div>
+                          {testResult.checks.missingRequiredScopes.length > 0 &&
+                            testResult.checks.debugTokenChecked && (
+                              <p className="text-[11px] text-amber-200">
+                                Missing scopes: {testResult.checks.missingRequiredScopes.join(', ')}
+                              </p>
+                            )}
+                          {testResult.error && (
+                            <p className="text-[11px] text-red-300 break-words">
+                              {testResult.error}
+                              {testResult.errorCode ? ` (code: ${testResult.errorCode})` : ''}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       {/* Independent per-Page Messenger & Comment auto-reply controls */}
                       {onTogglePageChannel && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.05]">
+                        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-white/[0.05]">
                           <button
                             type="button"
                             disabled={togglingMsg || isDisconnecting}
