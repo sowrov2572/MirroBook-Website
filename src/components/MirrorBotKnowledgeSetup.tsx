@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Globe,
   Loader2,
+  Pencil,
   Plus,
   Save,
   Sparkles,
@@ -68,6 +69,10 @@ interface MirrorBotKnowledgeSetupProps {
   // Structured Items
   knowledgeItems: MirrorBotKnowledgeItem[];
   deletingCardId: string | null;
+  onUpdateKnowledgeItem?: (
+    id: string,
+    updates: { title: string; category: MirrorBotKnowledgeCategory; content: string }
+  ) => Promise<void> | void;
   onDeleteKnowledgeItem: (id: string) => void;
   showAddCardForm: boolean;
   onToggleAddCardForm: () => void;
@@ -115,6 +120,7 @@ export const MirrorBotKnowledgeSetup: React.FC<MirrorBotKnowledgeSetupProps> = (
   onAiGenerateNewData,
   knowledgeItems,
   deletingCardId,
+  onUpdateKnowledgeItem,
   onDeleteKnowledgeItem,
   showAddCardForm,
   onToggleAddCardForm,
@@ -129,6 +135,40 @@ export const MirrorBotKnowledgeSetup: React.FC<MirrorBotKnowledgeSetupProps> = (
   const { isBn, t } = useLanguage();
   const [activeMode, setActiveMode] = useState<KnowledgeSubTab>('manual');
   const [showWebsiteText, setShowWebsiteText] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCategory, setEditCategory] = useState<MirrorBotKnowledgeCategory>('general');
+  const [editContent, setEditContent] = useState('');
+  const [savingEditId, setSavingEditId] = useState<string | null>(null);
+
+  const startEditingItem = (item: MirrorBotKnowledgeItem) => {
+    setEditingItemId(item.id);
+    setEditTitle(item.title);
+    setEditCategory(item.category);
+    setEditContent(item.content);
+  };
+
+  const cancelEditingItem = () => {
+    setEditingItemId(null);
+    setEditTitle('');
+    setEditContent('');
+  };
+
+  const handleSaveItemEdit = async (e: React.FormEvent, itemId: string) => {
+    e.preventDefault();
+    if (!onUpdateKnowledgeItem || !editTitle.trim() || !editContent.trim()) return;
+    setSavingEditId(itemId);
+    try {
+      await onUpdateKnowledgeItem(itemId, {
+        title: editTitle.trim().slice(0, 100),
+        category: editCategory,
+        content: editContent.trim().slice(0, 500),
+      });
+      setEditingItemId(null);
+    } finally {
+      setSavingEditId(null);
+    }
+  };
 
   const getCategoryLabel = (cat: MirrorBotKnowledgeCategory) => {
     switch (cat) {
@@ -611,38 +651,116 @@ export const MirrorBotKnowledgeSetup: React.FC<MirrorBotKnowledgeSetupProps> = (
             </div>
           ) : (
             <div className="divide-y divide-white/[0.07] rounded-lg border border-white/[0.08] bg-[#0B0D0C] max-h-[380px] overflow-y-auto">
-              {knowledgeItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="px-4 py-3 flex items-start justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <p className="text-xs font-semibold text-[#F5F7F2]">{item.title}</p>
-                      <span className="text-[11px] text-[#7E8880]">
-                        {getCategoryLabel(item.category)} · {getSourceLabel(item.source)}
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#B8C2BA] leading-relaxed whitespace-pre-wrap break-words">
-                      {item.content}
-                    </p>
-                  </div>
+              {knowledgeItems.map((item) => {
+                const isEditing = editingItemId === item.id;
+                if (isEditing) {
+                  return (
+                    <form
+                      key={item.id}
+                      onSubmit={(e) => void handleSaveItemEdit(e, item.id)}
+                      className="px-4 py-3 space-y-2.5 bg-[#121614]"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          required
+                          maxLength={100}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="sm:col-span-8 rounded-lg border border-white/[0.12] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] focus:border-[#B7F34A] focus:outline-none"
+                        />
+                        <select
+                          value={editCategory}
+                          onChange={(e) =>
+                            setEditCategory(e.target.value as MirrorBotKnowledgeCategory)
+                          }
+                          className="sm:col-span-4 rounded-lg border border-white/[0.12] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] focus:border-[#B7F34A] focus:outline-none"
+                        >
+                          <option value="product">{t('Product / Price', 'পণ্য / দাম')}</option>
+                          <option value="faq">{t('FAQ', 'সাধারণ প্রশ্ন')}</option>
+                          <option value="policy">{t('Policy', 'পলিসি')}</option>
+                          <option value="offer">{t('Offer', 'অফার')}</option>
+                          <option value="general">{t('General', 'সাধারণ')}</option>
+                        </select>
+                      </div>
+                      <textarea
+                        required
+                        rows={2}
+                        maxLength={500}
+                        value={editContent}
+                        onChange={(e) => setEditContent(e.target.value)}
+                        className="w-full rounded-lg border border-white/[0.12] bg-[#0B0D0C] px-3 py-2 text-xs text-[#F5F7F2] focus:border-[#B7F34A] focus:outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={savingEditId === item.id}
+                          className="min-h-[32px] rounded-lg glossy-btn px-3 py-1 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          {savingEditId === item.id ? (
+                            <Loader2 size={12} className="animate-spin text-black" />
+                          ) : (
+                            <Save size={12} />
+                          )}
+                          <span>{t('Update', 'আপডেট করুন')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEditingItem}
+                          className="min-h-[32px] rounded-lg px-2.5 py-1 text-xs text-[#9AA49C] hover:text-[#F5F7F2] cursor-pointer"
+                        >
+                          {t('Cancel', 'বাতিল')}
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
 
-                  <button
-                    type="button"
-                    onClick={() => onDeleteKnowledgeItem(item.id)}
-                    disabled={deletingCardId === item.id}
-                    className="p-1.5 text-[#7E8880] hover:text-red-400 shrink-0 cursor-pointer"
-                    aria-label="Delete item"
+                return (
+                  <div
+                    key={item.id}
+                    className="px-4 py-3 flex items-start justify-between gap-3"
                   >
-                    {deletingCardId === item.id ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Trash2 size={13} />
-                    )}
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <p className="text-xs font-semibold text-[#F5F7F2]">{item.title}</p>
+                        <span className="text-[11px] text-[#7E8880]">
+                          {getCategoryLabel(item.category)} · {getSourceLabel(item.source)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#B8C2BA] leading-relaxed whitespace-pre-wrap break-words">
+                        {item.content}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onUpdateKnowledgeItem && (
+                        <button
+                          type="button"
+                          onClick={() => startEditingItem(item)}
+                          className="p-1.5 text-[#7E8880] hover:text-[#B7F34A] cursor-pointer"
+                          aria-label="Edit item"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDeleteKnowledgeItem(item.id)}
+                        disabled={deletingCardId === item.id}
+                        className="p-1.5 text-[#7E8880] hover:text-red-400 cursor-pointer"
+                        aria-label="Delete item"
+                      >
+                        {deletingCardId === item.id ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={13} />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

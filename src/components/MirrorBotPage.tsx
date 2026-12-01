@@ -22,6 +22,7 @@ import {
   DEFAULT_VAULT_AI_PERSONALITY,
   auth,
   activateMirrorBotInVault,
+  formatFirestoreUserError,
   sanitizeVaultAiPersonality,
   sanitizeVaultBusinessIdentity,
   saveMirrorBotAiPersonalityToVault,
@@ -1652,9 +1653,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text:
-          err?.message ||
+        text: formatFirestoreUserError(
+          err,
           t('Unable to save business info right now.', 'ব্যবসার তথ্য সেভ করা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setSavingBusiness(false);
@@ -1662,7 +1665,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   };
 
   const handleSaveAiPersonality = async () => {
-    if (!user || !auth.currentUser || savingPersonality) return;
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid || savingPersonality) return;
     const sanitized = sanitizeVaultAiPersonality(aiPersonality);
     setSavingPersonality(true);
     setPersonalityNotice(null);
@@ -1692,7 +1695,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     } catch (err: any) {
       setPersonalityNotice({
         type: 'error',
-        text: err?.message || t('Could not save AI style.', 'এআই স্টাইল সেভ করা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not save AI style.', 'এআই স্টাইল সেভ করা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setSavingPersonality(false);
@@ -1704,8 +1711,17 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     nextItems = knowledgeItems,
     nextAutoLearn = autoLearnKnowledge,
     successMsg?: string
-  ) => {
-    if (!user || !auth.currentUser) return;
+  ): Promise<boolean> => {
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+      setNotice({
+        type: 'error',
+        text: t(
+          'Your login session is not ready. Please refresh or sign in again with your Gmail account.',
+          'আপনার লগইন সেশন প্রস্তুত নয়। অনুগ্রহ করে পেজটি রিলোড করুন অথবা Gmail দিয়ে আবার সাইন ইন করুন।'
+        ),
+      });
+      return false;
+    }
     setSavingKnowledge(true);
     setNotice(null);
     try {
@@ -1752,11 +1768,17 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         text:
           successMsg || t('Business knowledge saved!', 'ব্যবসার তথ্যভাণ্ডার সেভ হয়েছে!'),
       });
-    } catch {
+      return true;
+    } catch (err: any) {
       setNotice({
         type: 'error',
-        text: t('Could not save business knowledge.', 'ব্যবসার তথ্য সংরক্ষণ করা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not save business knowledge.', 'ব্যবসার তথ্য সংরক্ষণ করা যায়নি।'),
+          isBangla
+        ),
       });
+      return false;
     } finally {
       setSavingKnowledge(false);
     }
@@ -1838,7 +1860,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text: err?.message || t('Could not organize items.', 'আইটেম তৈরি করা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not organize items.', 'আইটেম তৈরি করা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setStructuringKnowledge(false);
@@ -1846,7 +1872,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   };
 
   const handleAiGenerateNewData = async () => {
-    if (!user || !auth.currentUser || generatingKnowledge) return;
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid || generatingKnowledge) return;
     setGeneratingKnowledge(true);
     setNotice(null);
     try {
@@ -1914,7 +1940,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
     } catch (err: any) {
       setNotice({
         type: 'error',
-        text: err?.message || t('Could not generate FAQs.', 'নতুন প্রশ্নোত্তর তৈরি করা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not generate FAQs.', 'নতুন প্রশ্নোত্তর তৈরি করা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setGeneratingKnowledge(false);
@@ -2014,8 +2044,11 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
       setWebsiteImportStatus({ type: 'success', text: msg });
     } catch (err: any) {
-      const errMsg =
-        err?.message || t('Unable to import website right now.', 'ওয়েবসাইট ইমপোর্ট করা যায়নি।');
+      const errMsg = formatFirestoreUserError(
+        err,
+        t('Unable to import website right now.', 'ওয়েবসাইট ইমপোর্ট করা যায়নি।'),
+        isBangla
+      );
       setWebsiteImportStatus({ type: 'error', text: errMsg });
     } finally {
       setImportingWebsite(false);
@@ -2023,7 +2056,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
   };
 
   const handleSaveEditedWebsiteKnowledge = async () => {
-    if (!user || !auth.currentUser || savingWebsiteKnowledge) return;
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid || savingWebsiteKnowledge) return;
     setSavingWebsiteKnowledge(true);
     setWebsiteImportStatus(null);
     try {
@@ -2057,10 +2090,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         type: 'success',
         text: t('Website text saved!', 'ওয়েবসাইটের তথ্য সেভ হয়েছে!'),
       });
-    } catch {
+    } catch (err: any) {
       setWebsiteImportStatus({
         type: 'error',
-        text: t('Could not save website text.', 'ওয়েবসাইটের তথ্য সেভ করা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not save website text.', 'ওয়েবসাইটের তথ্য সেভ করা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setSavingWebsiteKnowledge(false);
@@ -2202,10 +2239,14 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         type: 'success',
         text: t('Imported website removed.', 'ইমপোর্ট করা ওয়েবসাইট মুছে ফেলা হয়েছে।'),
       });
-    } catch {
+    } catch (err: any) {
       setWebsiteImportStatus({
         type: 'error',
-        text: t('Could not remove website data.', 'ওয়েবসাইটের তথ্য মুছে ফেলা যায়নি।'),
+        text: formatFirestoreUserError(
+          err,
+          t('Could not remove website data.', 'ওয়েবসাইটের তথ্য মুছে ফেলা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setClearingWebsite(false);
@@ -2214,11 +2255,21 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
   const handleAddManualCard = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+      setNotice({
+        type: 'error',
+        text: t(
+          'Your login session is not ready. Please refresh or sign in again with your Gmail account.',
+          'আপনার লগইন সেশন প্রস্তুত নয়। অনুগ্রহ করে পেজটি রিলোড করুন অথবা Gmail দিয়ে আবার সাইন ইন করুন।'
+        ),
+      });
+      return;
+    }
     const title = newCardTitle.trim();
     const content = newCardContent.trim();
     if (!title || !content) return;
 
+    const prevItems = knowledgeItems;
     const newItem: MirrorBotKnowledgeItem = {
       id: `kb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       title: title.slice(0, 100),
@@ -2230,21 +2281,55 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
 
     const nextItems = [newItem, ...knowledgeItems].slice(0, 30);
     setKnowledgeItems(nextItems);
-    setNewCardTitle('');
-    setNewCardContent('');
-    setShowAddCardForm(false);
 
-    await handleSaveIntegratedData(
+    const saved = await handleSaveIntegratedData(
       knowledgeText,
       nextItems,
       autoLearnKnowledge,
       t('Item added!', 'নতুন আইটেম যোগ করা হয়েছে!')
     );
+    if (saved) {
+      setNewCardTitle('');
+      setNewCardContent('');
+      setShowAddCardForm(false);
+    } else {
+      setKnowledgeItems(prevItems);
+    }
+  };
+
+  const handleUpdateKnowledgeItem = async (
+    itemId: string,
+    updates: { title: string; category: MirrorBotKnowledgeCategory; content: string }
+  ) => {
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid) return;
+    const prevItems = knowledgeItems;
+    const nextItems = knowledgeItems.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            title: updates.title.trim().slice(0, 100),
+            category: updates.category,
+            content: updates.content.trim().slice(0, 500),
+          }
+        : item
+    );
+    setKnowledgeItems(nextItems);
+    const saved = await handleSaveIntegratedData(
+      knowledgeText,
+      nextItems,
+      autoLearnKnowledge,
+      t('Item updated!', 'আইটেম আপডেট করা হয়েছে!')
+    );
+    if (!saved) {
+      setKnowledgeItems(prevItems);
+    }
   };
 
   const handleDeleteKnowledgeItem = async (itemId: string) => {
-    if (!user || !auth.currentUser || deletingCardId) return;
+    if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid || deletingCardId) return;
+    const prevItems = knowledgeItems;
     setDeletingCardId(itemId);
+    setNotice(null);
     try {
       const nextItems = knowledgeItems.filter((item) => item.id !== itemId);
       setKnowledgeItems(nextItems);
@@ -2258,6 +2343,20 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ action: 'delete_item', itemId }),
+      });
+      setNotice({
+        type: 'success',
+        text: t('Knowledge item deleted.', 'তথ্য আইটেমটি মুছে ফেলা হয়েছে।'),
+      });
+    } catch (err: any) {
+      setKnowledgeItems(prevItems);
+      setNotice({
+        type: 'error',
+        text: formatFirestoreUserError(
+          err,
+          t('Could not delete knowledge item.', 'তথ্য আইটেমটি মুছে ফেলা যায়নি।'),
+          isBangla
+        ),
       });
     } finally {
       setDeletingCardId(null);
@@ -2898,6 +2997,7 @@ export const MirrorBotPage: React.FC<MirrorBotPageProps> = ({
                 onAiGenerateNewData={() => void handleAiGenerateNewData()}
                 knowledgeItems={knowledgeItems}
                 deletingCardId={deletingCardId}
+                onUpdateKnowledgeItem={handleUpdateKnowledgeItem}
                 onDeleteKnowledgeItem={(id) => void handleDeleteKnowledgeItem(id)}
                 showAddCardForm={showAddCardForm}
                 onToggleAddCardForm={() => setShowAddCardForm((prev) => !prev)}

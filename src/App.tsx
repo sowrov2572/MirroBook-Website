@@ -313,7 +313,7 @@ export default function App() {
 
   // 2. Customer-scoped Firestore Subscriptions (Purchases, Orders, Downloads, MirrorPOS License, Mirror Bot Vault)
   useEffect(() => {
-    if (!user) {
+    if (!authReady || !user || !auth.currentUser || auth.currentUser.uid !== user.uid) {
       setUserOrders([]);
       setFirestorePurchases([]);
       setDownloadHistory([]);
@@ -355,7 +355,7 @@ export default function App() {
       unsubMirrorPOSRequests();
       unsubMirrorBotWorkspace();
     };
-  }, [user?.uid, user?.email, user?.emailVerified]);
+  }, [authReady, user?.uid, user?.email, user?.emailVerified]);
 
   // Compute merged customer purchases strictly from authenticated Firestore purchases & verified orders
   const userPurchases = useMemo(() => {

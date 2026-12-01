@@ -320,13 +320,14 @@ service cloud.firestore {
 
     function isValidMirrorBotWorkspace(data) {
       return data.keys().hasAll([
-          'uid', 'activatedInVault', 'businessName', 'botName', 'workPoints',
-          'autoReplyEnabled', 'createdAt', 'updatedAt'
+          'uid', 'activatedInVault', 'autoReplyEnabled', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'activatedInVault', 'businessName', 'botName', 'workPoints',
           'autoReplyEnabled', 'facebookPageConnected', 'facebookPageId', 'facebookPageName',
-          'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
+          'connectedFacebookPageCount', 'messengerConnected',
+          'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
+          'connectedWhatsAppCount',
           'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
           'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
           'businessIdentity', 'aiPersonality',
@@ -334,17 +335,19 @@ service cloud.firestore {
         ])
         && isValidId(data.uid)
         && data.activatedInVault is bool
-        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 100
-        && data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 50
-        && data.workPoints is list && data.workPoints.size() <= 15 && (data.workPoints.size() == 0 || data.workPoints[0] is string)
+        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 100))
+        && (!('botName' in data) || (data.botName is string && data.botName.size() <= 50))
+        && (!('workPoints' in data) || (data.workPoints is list && data.workPoints.size() <= 15 && (data.workPoints.size() == 0 || data.workPoints[0] is string)))
         && data.autoReplyEnabled is bool
         && (!('facebookPageConnected' in data) || data.facebookPageConnected is bool)
         && (!('facebookPageId' in data) || (data.facebookPageId is string && data.facebookPageId.size() <= 64))
         && (!('facebookPageName' in data) || (data.facebookPageName is string && data.facebookPageName.size() <= 120))
+        && (!('connectedFacebookPageCount' in data) || ((data.connectedFacebookPageCount is int || data.connectedFacebookPageCount is float) && data.connectedFacebookPageCount >= 0 && data.connectedFacebookPageCount <= 500))
         && (!('messengerConnected' in data) || data.messengerConnected is bool)
         && (!('whatsappConnected' in data) || data.whatsappConnected is bool)
         && (!('whatsappPhoneId' in data) || (data.whatsappPhoneId is string && data.whatsappPhoneId.size() <= 64))
         && (!('whatsappDisplayPhone' in data) || (data.whatsappDisplayPhone is string && data.whatsappDisplayPhone.size() <= 60))
+        && (!('connectedWhatsAppCount' in data) || ((data.connectedWhatsAppCount is int || data.connectedWhatsAppCount is float) && data.connectedWhatsAppCount >= 0 && data.connectedWhatsAppCount <= 500))
         && (!('knowledgeText' in data) || (data.knowledgeText is string && data.knowledgeText.size() <= 8000))
         && (!('knowledgeItems' in data) || (data.knowledgeItems is list && data.knowledgeItems.size() <= 30 && (data.knowledgeItems.size() == 0 || data.knowledgeItems[0] is map)))
         && (!('autoLearnKnowledge' in data) || data.autoLearnKnowledge is bool)
@@ -352,9 +355,9 @@ service cloud.firestore {
         && (!('websiteKnowledgeText' in data) || (data.websiteKnowledgeText is string && data.websiteKnowledgeText.size() <= 10000))
         && (!('websiteImportedAt' in data) || (data.websiteImportedAt is string && data.websiteImportedAt.size() <= 64))
         && (!('websitePagesCrawled' in data) || (data.websitePagesCrawled is number && data.websitePagesCrawled >= 0 && data.websitePagesCrawled <= 20))
-        && (!('businessIdentity' in data) || isValidMirrorBotBusinessIdentity(data.businessIdentity))
-        && (!('aiPersonality' in data) || isValidMirrorBotAiPersonality(data.aiPersonality))
-        && data.createdAt is timestamp
+        && (!('businessIdentity' in data) || data.businessIdentity == null || isValidMirrorBotBusinessIdentity(data.businessIdentity))
+        && (!('aiPersonality' in data) || data.aiPersonality == null || isValidMirrorBotAiPersonality(data.aiPersonality))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
         && data.updatedAt is timestamp;
     }
 
@@ -625,6 +628,9 @@ service cloud.firestore {
         && isSignedIn()
         && request.auth.uid == userId
         && isValidMirrorBotWorkspace(incoming())
+        && incoming().keys().hasAll(['businessName', 'botName', 'workPoints', 'createdAt'])
+        && incoming().businessName.size() >= 1
+        && incoming().botName.size() >= 1
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -635,18 +641,40 @@ service cloud.firestore {
           isAdmin() ||
           (
             request.auth.uid == userId &&
-            incoming().uid == existing().uid &&
-            incoming().createdAt == existing().createdAt &&
+            incoming().uid == userId &&
+            (!('uid' in existing()) || incoming().uid == existing().uid) &&
             incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'activatedInVault', 'businessName', 'botName', 'workPoints', 'autoReplyEnabled',
-              'facebookPageConnected', 'facebookPageId', 'facebookPageName',
-              'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
-              'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
-              'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
-              'businessIdentity', 'aiPersonality',
-              'updatedAt'
-            ])
+            (
+              // Standard owner update when createdAt is already an immutable Firestore timestamp
+              (
+                ('createdAt' in existing()) &&
+                existing().createdAt is timestamp &&
+                incoming().createdAt == existing().createdAt &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'activatedInVault', 'businessName', 'botName', 'workPoints', 'autoReplyEnabled',
+                  'facebookPageConnected', 'facebookPageId', 'facebookPageName',
+                  'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
+                  'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
+                  'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
+                  'businessIdentity', 'aiPersonality',
+                  'updatedAt'
+                ])
+              ) ||
+              // Self-healing owner update for legacy/server-created workspaces missing timestamp createdAt
+              (
+                (!('createdAt' in existing()) || !(existing().createdAt is timestamp)) &&
+                (!('createdAt' in incoming()) || incoming().createdAt == request.time || (('createdAt' in existing()) && incoming().createdAt == existing().createdAt)) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'activatedInVault', 'businessName', 'botName', 'workPoints', 'autoReplyEnabled',
+                  'facebookPageConnected', 'facebookPageId', 'facebookPageName',
+                  'messengerConnected', 'whatsappConnected', 'whatsappPhoneId', 'whatsappDisplayPhone',
+                  'knowledgeText', 'knowledgeItems', 'autoLearnKnowledge',
+                  'websiteUrl', 'websiteKnowledgeText', 'websiteImportedAt', 'websitePagesCrawled',
+                  'businessIdentity', 'aiPersonality',
+                  'createdAt', 'updatedAt'
+                ])
+              )
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(userId);

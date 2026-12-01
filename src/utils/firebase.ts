@@ -97,45 +97,110 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  errorCode: string;
   operationType: OperationType;
   path: string | null;
+  workspaceUid?: string | null;
+  ownershipValid?: boolean;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+    providerIds?: string[];
   };
+}
+
+function extractFirestoreErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as any).code === 'string') {
+    return (error as any).code;
+  }
+  const msg = error instanceof Error ? error.message : String(error || '');
+  if (/missing or insufficient permissions|permission-denied/i.test(msg)) {
+    return 'permission-denied';
+  }
+  if (/unauthenticated|sign in/i.test(msg)) {
+    return 'unauthenticated';
+  }
+  if (/offline|unavailable|network/i.test(msg)) {
+    return 'unavailable';
+  }
+  return 'unknown';
 }
 
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  workspaceUid?: string | null
 ): FirestoreErrorInfo {
+  const authenticatedUid = auth.currentUser?.uid || null;
+  const targetWorkspaceUid = workspaceUid ?? null;
+  const ownershipValid = targetWorkspaceUid
+    ? Boolean(authenticatedUid && authenticatedUid === targetWorkspaceUid)
+    : undefined;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+    errorCode: extractFirestoreErrorCode(error),
     operationType,
     path,
+    workspaceUid: targetWorkspaceUid,
+    ownershipValid,
+    authInfo: {
+      userId: authenticatedUid,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
+      providerIds:
+        auth.currentUser?.providerData?.map((provider) => provider.providerId).filter(Boolean) || [],
+    },
   };
-  console.warn('Firestore Operation Context:', JSON.stringify(errInfo));
+  console.error('[MirrorBot Firestore Diagnostic]', JSON.stringify(errInfo));
   return errInfo;
+}
+
+export function formatFirestoreUserError(
+  error: unknown,
+  fallbackMessage: string,
+  isBn = false
+): string {
+  const code = extractFirestoreErrorCode(error);
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+
+  if (code === 'unauthenticated' || /must be signed in|session expired/i.test(rawMessage)) {
+    return isBn
+      ? 'আপনার সেশনটি সক্রিয় নয়। অনুগ্রহ করে আপনার Gmail অ্যাকাউন্ট দিয়ে আবার সাইন ইন করে চেষ্টা করুন।'
+      : 'Your session is not active. Please sign in again with your Gmail account and retry.';
+  }
+
+  if (code === 'permission-denied' || /missing or insufficient permissions/i.test(rawMessage)) {
+    if (!auth.currentUser) {
+      return isBn
+        ? 'আপনার লগইন সেশন পাওয়া যায়নি। পেজটি রিলোড করে Gmail দিয়ে সাইন ইন করুন।'
+        : 'Your Firebase login session could not be verified. Please refresh and sign in again with your Gmail account.';
+    }
+    return isBn
+      ? 'আপনার ওয়ার্কস্পেস অনুমতি যাচাই করতে সমস্যা হয়েছে (permission-denied)। অনুগ্রহ করে পেজটি রিলোড করুন অথবা আবার সাইন ইন করে সেভ করুন।'
+      : 'Could not verify workspace write permission (permission-denied). Please refresh the page or sign in again with the Gmail account that owns this workspace.';
+  }
+
+  if (code === 'unavailable') {
+    return isBn
+      ? 'ডাটাবেস সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
+      : 'Could not reach the database right now. Please check your internet connection and try again.';
+  }
+
+  // Never expose raw JSON diagnostic blobs or bare "Missing or insufficient permissions."
+  if (
+    rawMessage &&
+    !rawMessage.startsWith('{') &&
+    !/missing or insufficient permissions/i.test(rawMessage) &&
+    rawMessage.length <= 220
+  ) {
+    return rawMessage;
+  }
+
+  return fallbackMessage;
 }
 
 // Collections
@@ -1805,14 +1870,79 @@ function mapMirrorBotWorkspaceDoc(uid: string, raw: Record<string, any>): Mirror
   };
 }
 
+function assertAuthenticatedWorkspaceOwner(uid: string, actionLabel: string): string {
+  const targetUid = String(uid || '').trim();
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error(`Please sign in with your Gmail account before trying to ${actionLabel}.`);
+  }
+  if (!targetUid || currentUser.uid !== targetUid) {
+    throw new Error(
+      `Workspace ownership mismatch while attempting to ${actionLabel}. Please reload and sign in with the owning account.`
+    );
+  }
+  return currentUser.uid;
+}
+
+function buildMirrorBotWorkspaceSelfHealPatch(
+  existingData: Record<string, any> | undefined,
+  fallback?: { businessName?: string; botName?: string }
+): Record<string, any> {
+  const data = existingData || {};
+  const heal: Record<string, any> = {};
+
+  if (typeof data.activatedInVault !== 'boolean') {
+    heal.activatedInVault = true;
+  }
+  if (typeof data.autoReplyEnabled !== 'boolean') {
+    heal.autoReplyEnabled = true;
+  }
+  if (typeof data.businessName !== 'string' || !data.businessName.trim()) {
+    heal.businessName =
+      String(fallback?.businessName || data.businessIdentity?.businessName || 'My Business')
+        .trim()
+        .slice(0, 100) || 'My Business';
+  }
+  if (typeof data.botName !== 'string' || !data.botName.trim()) {
+    heal.botName =
+      String(fallback?.botName || data.businessIdentity?.botName || 'AI Assistant')
+        .trim()
+        .slice(0, 50) || 'AI Assistant';
+  }
+  if (!Array.isArray(data.workPoints)) {
+    heal.workPoints = [];
+  }
+  const hasTimestampCreatedAt =
+    data.createdAt instanceof Timestamp ||
+    (data.createdAt &&
+      typeof data.createdAt === 'object' &&
+      typeof (data.createdAt as any).toDate === 'function');
+  if (!hasTimestampCreatedAt) {
+    heal.createdAt = serverTimestamp();
+  }
+  if (data.businessIdentity && typeof data.businessIdentity === 'object') {
+    heal.businessIdentity = sanitizeVaultBusinessIdentity(data.businessIdentity, {
+      businessName: heal.businessName || data.businessName || 'My Business',
+      botName: heal.botName || data.botName || 'AI Assistant',
+    });
+  }
+  if (data.aiPersonality && typeof data.aiPersonality === 'object') {
+    heal.aiPersonality = sanitizeVaultAiPersonality(data.aiPersonality);
+  }
+  return heal;
+}
+
 export function subscribeToUserMirrorBotWorkspace(
   uid: string,
-  onUpdate: (workspace: MirrorBotVaultWorkspace | null) => void
+  onUpdate: (workspace: MirrorBotVaultWorkspace | null) => void,
+  onError?: (info: FirestoreErrorInfo) => void
 ): () => void {
-  if (!uid) {
+  const currentUid = auth.currentUser?.uid;
+  if (!uid || !currentUid || currentUid !== uid) {
     onUpdate(null);
     return () => {};
   }
+  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
   const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
   return onSnapshot(
     ref,
@@ -1824,7 +1954,8 @@ export function subscribeToUserMirrorBotWorkspace(
       onUpdate(mapMirrorBotWorkspaceDoc(uid, snap.data() as Record<string, any>));
     },
     (err) => {
-      handleFirestoreError(err, OperationType.GET, `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`);
+      const info = handleFirestoreError(err, OperationType.GET, docPath, uid);
+      if (onError) onError(info);
       onUpdate(null);
     }
   );
@@ -1844,13 +1975,17 @@ export async function activateMirrorBotInVault(
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data() as Record<string, any>;
-      if (!data.activatedInVault) {
+      const healPatch = buildMirrorBotWorkspaceSelfHealPatch(data, {
+        businessName: defaultBusinessName || undefined,
+      });
+      if (!data.activatedInVault || Object.keys(healPatch).length > 0) {
         await updateDoc(ref, {
+          ...healPatch,
           activatedInVault: true,
           updatedAt: serverTimestamp(),
         });
       }
-      return mapMirrorBotWorkspaceDoc(uid, { ...data, activatedInVault: true });
+      return mapMirrorBotWorkspaceDoc(uid, { ...data, ...healPatch, activatedInVault: true });
     }
 
     const cleanBiz =
@@ -1870,6 +2005,9 @@ export async function activateMirrorBotInVault(
       whatsappConnected: false,
       whatsappPhoneId: '',
       whatsappDisplayPhone: '',
+      knowledgeText: '',
+      knowledgeItems: [],
+      autoLearnKnowledge: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1880,7 +2018,7 @@ export async function activateMirrorBotInVault(
     }
     return null;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, docPath);
+    handleFirestoreError(err, OperationType.WRITE, docPath, uid);
     return null;
   }
 }
@@ -1899,9 +2037,7 @@ export async function saveMirrorBotWorkspaceToVault(
     aiPersonality?: Partial<MirrorBotAiPersonality>;
   }
 ): Promise<void> {
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error('You must be signed in to update your Mirror Bot Vault settings.');
-  }
+  const verifiedUid = assertAuthenticatedWorkspaceOwner(uid, 'update your Mirror Bot settings');
   const cleanBusinessName = updates.businessName.trim().slice(0, 100);
   if (!cleanBusinessName) {
     throw new Error('Please enter your business name.');
@@ -1913,26 +2049,24 @@ export async function saveMirrorBotWorkspaceToVault(
     .slice(0, 15);
 
   const sanitizedIdentity = updates.businessIdentity
-    ? sanitizeVaultBusinessIdentity(
-        {
-          ...updates.businessIdentity,
-          businessName: cleanBusinessName,
-          botName: cleanBotName,
-        }
-      )
+    ? sanitizeVaultBusinessIdentity({
+        ...updates.businessIdentity,
+        businessName: cleanBusinessName,
+        botName: cleanBotName,
+      })
     : undefined;
   const sanitizedPersonality = updates.aiPersonality
     ? sanitizeVaultAiPersonality(updates.aiPersonality)
     : undefined;
 
-  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
-  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
+  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${verifiedUid}`;
+  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, verifiedUid);
 
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
-        uid,
+        uid: verifiedUid,
         activatedInVault: true,
         businessName: cleanBusinessName,
         botName: cleanBotName,
@@ -1945,6 +2079,9 @@ export async function saveMirrorBotWorkspaceToVault(
         whatsappConnected: false,
         whatsappPhoneId: '',
         whatsappDisplayPhone: '',
+        knowledgeText: '',
+        knowledgeItems: [],
+        autoLearnKnowledge: true,
         businessIdentity:
           sanitizedIdentity ||
           sanitizeVaultBusinessIdentity({
@@ -1958,7 +2095,13 @@ export async function saveMirrorBotWorkspaceToVault(
       return;
     }
 
+    const existingData = snap.data() as Record<string, any>;
+    const healPatch = buildMirrorBotWorkspaceSelfHealPatch(existingData, {
+      businessName: cleanBusinessName,
+      botName: cleanBotName,
+    });
     const patch: Record<string, any> = {
+      ...healPatch,
       activatedInVault: true,
       businessName: cleanBusinessName,
       botName: cleanBotName,
@@ -1979,7 +2122,7 @@ export async function saveMirrorBotWorkspaceToVault(
     }
     await updateDoc(ref, patch);
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    handleFirestoreError(err, OperationType.UPDATE, docPath, verifiedUid);
     throw err;
   }
 }
@@ -1988,22 +2131,25 @@ export async function saveMirrorBotAiPersonalityToVault(
   uid: string,
   aiPersonality: MirrorBotAiPersonality
 ): Promise<void> {
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error('You must be signed in to update AI personality settings.');
-  }
-  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
-  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
+  const verifiedUid = assertAuthenticatedWorkspaceOwner(uid, 'update AI personality settings');
+  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${verifiedUid}`;
+  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, verifiedUid);
   try {
-    const snap = await getDoc(ref);
+    let snap = await getDoc(ref);
     if (!snap.exists()) {
-      await activateMirrorBotInVault(uid);
+      await activateMirrorBotInVault(verifiedUid);
+      snap = await getDoc(ref);
     }
+    const healPatch = buildMirrorBotWorkspaceSelfHealPatch(
+      snap.exists() ? (snap.data() as Record<string, any>) : undefined
+    );
     await updateDoc(ref, {
+      ...healPatch,
       aiPersonality: sanitizeVaultAiPersonality(aiPersonality),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    handleFirestoreError(err, OperationType.UPDATE, docPath, verifiedUid);
     throw err;
   }
 }
@@ -2029,11 +2175,18 @@ export async function syncMirrorBotChannelStatusToVault(
   const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
   const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
   try {
-    const snap = await getDoc(ref);
+    let snap = await getDoc(ref);
     if (!snap.exists()) {
       await activateMirrorBotInVault(uid);
+      snap = await getDoc(ref);
     }
-    const patch: Record<string, any> = { updatedAt: serverTimestamp() };
+    const healPatch = buildMirrorBotWorkspaceSelfHealPatch(
+      snap.exists() ? (snap.data() as Record<string, any>) : undefined
+    );
+    const patch: Record<string, any> = {
+      ...healPatch,
+      updatedAt: serverTimestamp(),
+    };
     if (typeof status.autoReplyEnabled === 'boolean') {
       patch.autoReplyEnabled = status.autoReplyEnabled;
     }
@@ -2060,7 +2213,7 @@ export async function syncMirrorBotChannelStatusToVault(
     }
     await updateDoc(ref, patch);
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    handleFirestoreError(err, OperationType.UPDATE, docPath, uid);
   }
 }
 
@@ -2080,22 +2233,67 @@ export async function saveMirrorBotKnowledgeToVault(
     websitePagesCrawled?: number;
   }
 ): Promise<void> {
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) {
-    throw new Error('You must be signed in to update Mirror Bot knowledge data.');
-  }
-  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${uid}`;
-  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, uid);
+  const verifiedUid = assertAuthenticatedWorkspaceOwner(uid, 'save Mirror Bot Business Knowledge');
+  const docPath = `${MIRRORBOT_WORKSPACES_COLLECTION}/${verifiedUid}`;
+  const ref = doc(db, MIRRORBOT_WORKSPACES_COLLECTION, verifiedUid);
+  let opType: OperationType = OperationType.UPDATE;
   try {
     const snap = await getDoc(ref);
+    const sanitizedItems = Array.isArray(updates.knowledgeItems)
+      ? sanitizeVaultKnowledgeItems(updates.knowledgeItems)
+      : undefined;
+
     if (!snap.exists()) {
-      await activateMirrorBotInVault(uid);
+      opType = OperationType.CREATE;
+      await setDoc(ref, {
+        uid: verifiedUid,
+        activatedInVault: true,
+        businessName: 'My Business',
+        botName: 'Mirror Bot',
+        workPoints: [],
+        autoReplyEnabled: true,
+        facebookPageConnected: false,
+        facebookPageId: '',
+        facebookPageName: '',
+        messengerConnected: false,
+        whatsappConnected: false,
+        whatsappPhoneId: '',
+        whatsappDisplayPhone: '',
+        knowledgeText:
+          typeof updates.knowledgeText === 'string' ? updates.knowledgeText.slice(0, 8000) : '',
+        knowledgeItems: sanitizedItems || [],
+        autoLearnKnowledge:
+          typeof updates.autoLearnKnowledge === 'boolean' ? updates.autoLearnKnowledge : true,
+        ...(typeof updates.websiteUrl === 'string'
+          ? { websiteUrl: updates.websiteUrl.trim().slice(0, 300) }
+          : {}),
+        ...(typeof updates.websiteKnowledgeText === 'string'
+          ? { websiteKnowledgeText: updates.websiteKnowledgeText.slice(0, 10000) }
+          : {}),
+        ...(typeof updates.websiteImportedAt === 'string'
+          ? { websiteImportedAt: updates.websiteImportedAt.slice(0, 64) }
+          : {}),
+        ...(typeof updates.websitePagesCrawled === 'number' &&
+        Number.isFinite(updates.websitePagesCrawled)
+          ? { websitePagesCrawled: Math.max(0, Math.min(20, Math.round(updates.websitePagesCrawled))) }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
     }
-    const patch: Record<string, any> = { updatedAt: serverTimestamp() };
+
+    const existingData = snap.data() as Record<string, any>;
+    const healPatch = buildMirrorBotWorkspaceSelfHealPatch(existingData);
+    const patch: Record<string, any> = {
+      ...healPatch,
+      updatedAt: serverTimestamp(),
+    };
     if (typeof updates.knowledgeText === 'string') {
       patch.knowledgeText = updates.knowledgeText.slice(0, 8000);
     }
-    if (Array.isArray(updates.knowledgeItems)) {
-      patch.knowledgeItems = sanitizeVaultKnowledgeItems(updates.knowledgeItems);
+    if (sanitizedItems !== undefined) {
+      patch.knowledgeItems = sanitizedItems;
     }
     if (typeof updates.autoLearnKnowledge === 'boolean') {
       patch.autoLearnKnowledge = updates.autoLearnKnowledge;
@@ -2117,7 +2315,7 @@ export async function saveMirrorBotKnowledgeToVault(
     }
     await updateDoc(ref, patch);
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    handleFirestoreError(err, opType, docPath, verifiedUid);
     throw err;
   }
 }

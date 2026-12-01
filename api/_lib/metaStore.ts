@@ -391,6 +391,12 @@ export function sanitizeOAuthReturnPath(raw?: string | null): '/mirrorbot' | '/a
 }
 
 function stripUndefinedDeep<T>(value: T): T {
+  if (value instanceof Date) {
+    return value;
+  }
+  if (value && typeof value === 'object' && typeof (value as any).toDate === 'function') {
+    return value;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
@@ -2408,21 +2414,75 @@ export async function getWorkspaceByUid(
         uid !== 'owner_fallback' ? store.getDoc(WORKSPACES_COLLECTION, uid) : Promise.resolve(null),
       ]);
 
+      const toEpochMs = (val: any): number => {
+        if (!val) return 0;
+        if (val instanceof Date) return val.getTime();
+        if (typeof val === 'object' && typeof val.toDate === 'function') {
+          try {
+            return val.toDate().getTime();
+          } catch {
+            return 0;
+          }
+        }
+        if (typeof val === 'string') {
+          const parsed = Date.parse(val);
+          return Number.isFinite(parsed) ? parsed : 0;
+        }
+        return 0;
+      };
+
       // Merge safe business profile / knowledge from mirrorbot_workspaces if secrets doc is missing or older
       const mergedDoc: Record<string, any> = {
         ...(vaultDoc || {}),
         ...(secretDoc || {}),
       };
       if (vaultDoc && secretDoc) {
-        if (!secretDoc.knowledgeText && vaultDoc.knowledgeText) {
-          mergedDoc.knowledgeText = vaultDoc.knowledgeText;
-        }
-        if (
-          (!Array.isArray(secretDoc.knowledgeItems) || secretDoc.knowledgeItems.length === 0) &&
-          Array.isArray(vaultDoc.knowledgeItems) &&
-          vaultDoc.knowledgeItems.length > 0
-        ) {
-          mergedDoc.knowledgeItems = vaultDoc.knowledgeItems;
+        const vaultUpdatedMs = toEpochMs(vaultDoc.updatedAt);
+        const secretUpdatedMs = toEpochMs(secretDoc.updatedAt);
+        const vaultIsNewer = vaultUpdatedMs > 0 && vaultUpdatedMs > secretUpdatedMs;
+
+        if (vaultIsNewer) {
+          if (typeof vaultDoc.knowledgeText === 'string') {
+            mergedDoc.knowledgeText = vaultDoc.knowledgeText;
+          }
+          if (Array.isArray(vaultDoc.knowledgeItems)) {
+            mergedDoc.knowledgeItems = vaultDoc.knowledgeItems;
+          }
+          if (typeof vaultDoc.autoLearnKnowledge === 'boolean') {
+            mergedDoc.autoLearnKnowledge = vaultDoc.autoLearnKnowledge;
+          }
+          if (typeof vaultDoc.websiteUrl === 'string') {
+            mergedDoc.websiteUrl = vaultDoc.websiteUrl;
+          }
+          if (typeof vaultDoc.websiteKnowledgeText === 'string') {
+            mergedDoc.websiteKnowledgeText = vaultDoc.websiteKnowledgeText;
+          }
+          if (typeof vaultDoc.businessName === 'string' && vaultDoc.businessName.trim()) {
+            mergedDoc.businessName = vaultDoc.businessName;
+          }
+          if (typeof vaultDoc.botName === 'string' && vaultDoc.botName.trim()) {
+            mergedDoc.botName = vaultDoc.botName;
+          }
+          if (Array.isArray(vaultDoc.workPoints)) {
+            mergedDoc.workPoints = vaultDoc.workPoints;
+          }
+          if (vaultDoc.businessIdentity && typeof vaultDoc.businessIdentity === 'object') {
+            mergedDoc.businessIdentity = vaultDoc.businessIdentity;
+          }
+          if (vaultDoc.aiPersonality && typeof vaultDoc.aiPersonality === 'object') {
+            mergedDoc.aiPersonality = vaultDoc.aiPersonality;
+          }
+        } else {
+          if (!secretDoc.knowledgeText && vaultDoc.knowledgeText) {
+            mergedDoc.knowledgeText = vaultDoc.knowledgeText;
+          }
+          if (
+            (!Array.isArray(secretDoc.knowledgeItems) || secretDoc.knowledgeItems.length === 0) &&
+            Array.isArray(vaultDoc.knowledgeItems) &&
+            vaultDoc.knowledgeItems.length > 0
+          ) {
+            mergedDoc.knowledgeItems = vaultDoc.knowledgeItems;
+          }
         }
       }
 
@@ -2464,6 +2524,7 @@ async function syncWorkspaceSummaryToVaultDoc(
 ): Promise<void> {
   if (!uid || uid === 'owner_fallback' || !isFirebaseAdminConfigured()) return;
   const store = createFirebaseAdminStore();
+  const existingVault = await store.getDoc(WORKSPACES_COLLECTION, uid).catch(() => null);
   const syncedIdentity = sanitizeBusinessIdentity(record.businessIdentity, {
     businessName: record.businessName,
     websiteUrl: record.websiteUrl,
@@ -2474,22 +2535,41 @@ async function syncWorkspaceSummaryToVaultDoc(
   const primaryFb = activePages[0];
   const primaryWa = activeWa[0];
 
+  const safeBusinessName =
+    String(syncedIdentity.businessName || record.businessName || '').trim().slice(0, 100) ||
+    'My Business';
+  const safeBotName =
+    String(syncedIdentity.botName || record.botName || '').trim().slice(0, 50) || 'AI Assistant';
+  const safeWorkPoints = Array.isArray(record.workPoints)
+    ? record.workPoints
+        .map((p) => String(p || '').trim().slice(0, 140))
+        .filter(Boolean)
+        .slice(0, 15)
+    : [];
+  const hasTimestampCreatedAt = Boolean(
+    existingVault?.createdAt &&
+      (existingVault.createdAt instanceof Date ||
+        typeof (existingVault.createdAt as any)?.toDate === 'function')
+  );
+  const nowDate = new Date();
+
   await store.setDoc(
     WORKSPACES_COLLECTION,
     uid,
     stripUndefinedDeep({
       uid,
       activatedInVault: true,
-      businessName: String(syncedIdentity.businessName || record.businessName || '').slice(0, 100),
-      botName: String(syncedIdentity.botName || record.botName || 'AI Assistant').slice(0, 50),
-      autoReplyEnabled: record.autoReplyEnabled,
+      businessName: safeBusinessName,
+      botName: safeBotName,
+      workPoints: safeWorkPoints,
+      autoReplyEnabled: record.autoReplyEnabled !== false,
       facebookPageConnected: Boolean(activePages.length > 0 || record.facebookPage.connected),
       facebookPageId: String(primaryFb?.externalId || record.facebookPage.pageId || '').slice(0, 64),
       facebookPageName: String(primaryFb?.displayName || record.facebookPage.pageName || '').slice(
         0,
         120
       ),
-      connectedFacebookPageCount: activePages.length,
+      connectedFacebookPageCount: Math.max(0, Math.min(500, activePages.length)),
       messengerConnected: Boolean(
         activePages.some((c) => c.messengerEnabled !== false && c.status !== 'token_error') ||
           record.messenger.connected
@@ -2506,14 +2586,22 @@ async function syncWorkspaceSummaryToVaultDoc(
           record.whatsapp.verifiedName ||
           ''
       ).slice(0, 60),
-      connectedWhatsAppCount: activeWa.length,
+      connectedWhatsAppCount: Math.max(0, Math.min(500, activeWa.length)),
+      knowledgeText: String(record.knowledgeText || '').slice(0, 8000),
+      knowledgeItems: sanitizeKnowledgeItems(record.knowledgeItems),
+      autoLearnKnowledge: record.autoLearnKnowledge !== false,
       websiteUrl: String(record.websiteUrl || '').slice(0, 300),
       websiteKnowledgeText: String(record.websiteKnowledgeText || '').slice(0, 10000),
       websiteImportedAt: String(record.websiteImportedAt || '').slice(0, 64),
       websitePagesCrawled: Math.max(0, Math.min(20, Math.round(record.websitePagesCrawled || 0))),
-      businessIdentity: syncedIdentity,
+      businessIdentity: {
+        ...syncedIdentity,
+        businessName: safeBusinessName,
+        botName: safeBotName,
+      },
       aiPersonality: sanitizeAiPersonality(record.aiPersonality),
-      updatedAt: record.updatedAt,
+      ...(hasTimestampCreatedAt ? {} : { createdAt: nowDate }),
+      updatedAt: nowDate,
     })
   );
 }
